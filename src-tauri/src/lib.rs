@@ -1,0 +1,162 @@
+mod git;
+
+use git::AppState;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+fn spawn_checked(mut cmd: Command, fail_msg: &str) -> Result<(), String> {
+    let out = cmd.output().map_err(|e| format!("{fail_msg}：{e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { fail_msg.to_string() } else { format!("{fail_msg}：{err}") })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_folder(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("open");
+    c.arg(p);
+    spawn_checked(c, "无法在访达中打开")
+}
+
+#[cfg(target_os = "windows")]
+fn open_folder(p: &Path) -> Result<(), String> {
+    Command::new("explorer")
+        .arg(p)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法在资源管理器中打开：{e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_folder(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("xdg-open");
+    c.arg(p);
+    spawn_checked(c, "无法在文件管理器中打开")
+}
+
+#[cfg(target_os = "macos")]
+fn open_vscode(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("open");
+    c.args(["-a", "Visual Studio Code"]).arg(p);
+    spawn_checked(c, "无法打开 VS Code，请确认已安装")
+}
+
+#[cfg(target_os = "windows")]
+fn open_vscode(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("cmd");
+    c.args(["/C", "code"]).arg(p);
+    spawn_checked(c, "无法打开 VS Code，请确认已安装并加入 PATH")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_vscode(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("code");
+    c.arg(p);
+    spawn_checked(c, "无法打开 VS Code，请确认已安装")
+}
+
+#[cfg(target_os = "macos")]
+fn open_terminal(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("open");
+    c.args(["-a", "Terminal"]).arg(p);
+    spawn_checked(c, "无法打开终端")
+}
+
+#[cfg(target_os = "windows")]
+fn open_terminal(p: &Path) -> Result<(), String> {
+    if Command::new("wt").arg("-d").arg(p).spawn().is_ok() {
+        return Ok(());
+    }
+    Command::new("cmd")
+        .current_dir(p)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开终端：{e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_terminal(p: &Path) -> Result<(), String> {
+    for term in ["x-terminal-emulator", "xterm"] {
+        if Command::new(term).current_dir(p).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    Err("无法打开终端，请确认已安装终端程序".to_string())
+}
+
+#[tauri::command]
+fn open_in(kind: String, path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+    match kind.as_str() {
+        "folder" => open_folder(&p),
+        "vscode" => open_vscode(&p),
+        "terminal" => open_terminal(&p),
+        _ => Err(format!("不支持的打开方式：{kind}")),
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            app_version,
+            open_in,
+            git::open_repo,
+            git::current_repo,
+            git::repo_status,
+            git::repo_log,
+            git::file_diff,
+            git::commit_files,
+            git::commit_diff,
+            git::stage_files,
+            git::unstage_files,
+            git::commit,
+            git::branches,
+            git::tags,
+            git::stashes,
+            git::fetch,
+            git::pull,
+            git::push,
+            git::abort_merge,
+            git::clone_repo,
+            git::check_repo,
+            git::init_repo,
+            git::remote_info,
+            git::save_credential,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_in_rejects_missing_path() {
+        let err = open_in("folder".into(), "/definitely/not/here-gitdesk".into()).unwrap_err();
+        assert!(err.contains("路径不存在"));
+    }
+
+    #[test]
+    fn open_in_rejects_unknown_kind() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let err = open_in("weird".into(), dir).unwrap_err();
+        assert!(err.contains("不支持的打开方式"));
+    }
+}

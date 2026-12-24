@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GitDesk · 界面草图 · 其他界面</title>
+<style>
+  :root {
+    --bg: #f3f4f6;
+    --panel: #ffffff;
+    --border: #e2e5ea;
+    --text: #1f2329;
+    --text-2: #6b7280;
+    --text-3: #9ca3af;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --green-border: #a7f3d0;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --red-border: #fecaca;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --amber-border: #fde68a;
+    --purple: #7c3aed;
+    --mono: "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    font: 13px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); overflow: hidden;
+  }
+  .shell { display: flex; flex-direction: column; height: 100vh; min-width: 1080px; }
+
+  /* ---------- 草图切换条 ---------- */
+  .switcher {
+    height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
+    padding: 0 14px; background: #1f2329; color: #d1d5db;
+  }
+  .switcher .lab { font-size: 12px; color: #9ca3af; margin-right: 6px; }
+  .switcher button, .switcher a {
+    border: none; background: none; color: #d1d5db; font-size: 12.5px;
+    padding: 5px 14px; border-radius: 7px; cursor: pointer; text-decoration: none;
+  }
+  .switcher button:hover, .switcher a:hover { background: #374151; }
+  .switcher button.active { background: var(--accent); color: #fff; font-weight: 600; }
+  .switcher .note { margin-left: auto; font-size: 11px; color: #6b7280; }
+
+  .screen { flex: 1; min-height: 0; display: none; }
+  .screen.active { display: flex; flex-direction: column; }
+
+  /* ---------- 通用控件 ---------- */
+  .btn {
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    border-radius: 8px; padding: 6px 16px; font-size: 12.5px; cursor: pointer;
+  }
+  .btn:hover { background: var(--bg); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn.primary:disabled { background: #93c5fd; border-color: #93c5fd; cursor: not-allowed; }
+  .btn.danger { color: var(--red); border-color: var(--red-border); }
+  .btn.danger:hover { background: var(--red-soft); }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
+  .field label .req { color: var(--red); }
+  .field .hint { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+  .input, .select {
+    width: 100%; border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; font-size: 12.5px; outline: none; background: var(--panel);
+    font-family: inherit;
+  }
+  .input:focus, .select:focus { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .input.mono { font-family: var(--mono); font-size: 12px; }
+  .with-btn { display: flex; gap: 8px; }
+  .with-btn .input { flex: 1; }
+  .with-btn .btn { flex-shrink: 0; }
+  .badge {
+    font-size: 10.5px; padding: 1px 7px; border-radius: 9px;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge.red { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+  .badge.green { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+  .badge.amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+  .badge.blue { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+
+  /* ---------- 对话框（克隆） ---------- */
+  .modal-stage {
+    flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+    background: #e8eaee;
+  }
+  .modal {
+    width: 520px; max-height: calc(100% - 48px); display: flex; flex-direction: column;
+    background: var(--panel); border-radius: 12px; border: 1px solid var(--border);
+    box-shadow: 0 18px 50px rgba(15, 23, 42, .18); overflow: hidden;
+  }
+  .modal-head {
+    display: flex; align-items: center; padding: 12px 16px;
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .modal-head .t { font-size: 14px; font-weight: 600; }
+  .modal-head .x {
+    margin-left: auto; border: none; background: none; cursor: pointer;
+    font-size: 15px; color: var(--text-3); width: 26px; height: 26px; border-radius: 6px;
+  }
+  .modal-head .x:hover { background: var(--bg); color: var(--text); }
+  .modal-tabs { display: flex; gap: 4px; padding: 10px 16px 0; flex-shrink: 0; }
+  .modal-tabs button {
+    border: none; background: none; padding: 6px 14px; font-size: 12.5px;
+    border-radius: 8px 8px 0 0; cursor: pointer; color: var(--text-2);
+    border-bottom: 2px solid transparent;
+  }
+  .modal-tabs button.active { color: var(--accent); font-weight: 600; border-bottom-color: var(--accent); }
+  .modal-body { padding: 16px; overflow-y: auto; }
+  .modal-foot {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px; border-top: 1px solid var(--border); flex-shrink: 0;
+  }
+  .modal-foot .meta { font-size: 11.5px; color: var(--text-3); }
+  .modal-foot .grow { flex: 1; }
+  .adv-toggle {
+    display: flex; align-items: center; gap: 6px; cursor: pointer;
+    font-size: 12px; color: var(--text-2); padding: 4px 0; user-select: none;
+  }
+  .adv-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-top: 6px; background: #fafbfc; }
+  .adv-box .field:last-child { margin-bottom: 0; }
+  .checkrow { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 3px 0; cursor: pointer; }
+  .checkrow input { accent-color: var(--accent); }
+  .reopen-chip {
+    position: absolute; border: 1px dashed var(--accent-border); background: var(--accent-soft);
+    color: var(--accent); border-radius: 10px; padding: 14px 22px; font-size: 13px; cursor: pointer;
+  }
+
+  /* ---------- 合并冲突 ---------- */
+  .merge-banner {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--amber-soft); border-bottom: 1px solid var(--amber-border);
+    padding: 8px 14px; font-size: 12.5px; color: #92400e; flex-shrink: 0;
+  }
+  .merge-banner .mono { font-family: var(--mono); font-size: 12px; }
+  .merge-banner .grow { flex: 1; }
+  .merge-banner .btn { padding: 4px 12px; font-size: 12px; }
+  .merge-main { flex: 1; display: flex; min-height: 0; }
+  .conflict-files { width: 250px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--border); padding: 10px 8px; overflow-y: auto; }
+  .cf-title { font-size: 11px; font-weight: 600; color: var(--text-3); padding: 4px 8px 8px; letter-spacing: .5px; }
+  .cf-row { display: flex; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 7px; cursor: pointer; font-size: 12px; }
+  .cf-row:hover { background: var(--bg); }
+  .cf-row.selected { background: var(--accent-soft); }
+  .cf-row .fn { font-family: var(--mono); font-size: 11.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cf-row .dir { color: var(--text-3); }
+  .cf-row .st { width: 16px; text-align: center; flex-shrink: 0; }
+  .cf-row .st.ok { color: var(--green); }
+  .cf-row .st.bad { color: var(--red); }
+  .conflict-editor { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--border); }
+  .ce-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; flex-shrink: 0; }
+  .ce-head .path { font-family: var(--mono); }
+  .ce-head .meta { margin-left: auto; color: var(--text-3); font-size: 11px; }
+  .ce-body { flex: 1; overflow-y: auto; font-family: var(--mono); font-size: 12px; line-height: 1.6; padding-bottom: 20px; }
+  .code-line { display: flex; white-space: pre; }
+  .code-line .ln { width: 38px; flex-shrink: 0; text-align: right; padding-right: 10px; color: var(--text-3); font-size: 11px; user-select: none; }
+  .code-line .code { padding: 0 12px 0 8px; }
+  .conflict-block { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); margin: 8px 0; }
+  .cb-head {
+    display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+    background: var(--red-soft); font-family: -apple-system, "PingFang SC", sans-serif; font-size: 11.5px; color: var(--red);
+  }
+  .cb-head .acts { margin-left: auto; display: flex; gap: 6px; }
+  .cb-head .acts button {
+    border: 1px solid var(--red-border); background: var(--panel); color: var(--text);
+    font-size: 11px; padding: 2px 10px; border-radius: 6px; cursor: pointer; font-family: inherit;
+  }
+  .cb-head .acts button:hover { border-color: var(--accent-border); color: var(--accent); }
+  .cb-head.resolved { background: var(--green-soft); color: var(--green); }
+  .cb-side { padding: 2px 0; }
+  .cb-side .side-tag {
+    font-family: -apple-system, "PingFang SC", sans-serif; font-size: 10.5px; font-weight: 600;
+    padding: 2px 12px 2px 46px; display: block;
+  }
+  .cb-side.ours { background: var(--accent-soft); }
+  .cb-side.ours .side-tag { color: var(--accent); }
+  .cb-side.theirs { background: var(--green-soft); }
+  .cb-side.theirs .side-tag { color: var(--green); }
+  .cb-side.dim { opacity: .45; }
+  .cb-marker { color: var(--red); font-weight: 700; background: #fff1f2; }
+  .merge-result { width: 360px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--panel); }
+  .mr-head { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; flex-shrink: 0; }
+  .mr-head .sub { font-weight: 400; color: var(--text-3); font-size: 11px; margin-left: 6px; }
+  .mr-body { flex: 1; overflow-y: auto; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; padding: 8px 0; }
+  .mr-pending { color: var(--amber); background: var(--amber-soft); padding: 2px 12px; font-family: -apple-system, "PingFang SC", sans-serif; font-size: 11px; }
+  .merge-status {
+    height: 30px; flex-shrink: 0; background: var(--panel); border-top: 1px solid var(--border);
+    display: flex; align-items: center; gap: 14px; padding: 0 14px; font-size: 11.5px; color: var(--text-2);
+  }
+
+  /* ---------- 设置 ---------- */
+  .settings-wrap { flex: 1; display: flex; align-items: center; justify-content: center; background: #e8eaee; min-height: 0; padding: 20px; }
+  .settings {
+    width: 860px; height: 100%; max-height: 640px; display: flex; flex-direction: column;
+    background: var(--panel); border-radius: 12px; border: 1px solid var(--border);
+    box-shadow: 0 18px 50px rgba(15, 23, 42, .18); overflow: hidden;
+  }
+  .settings-body { flex: 1; display: flex; min-height: 0; }
+  .settings-nav { width: 168px; flex-shrink: 0; border-right: 1px solid var(--border); padding: 12px 8px; background: #fafbfc; }
+  .settings-nav button {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    border: none; background: none; text-align: left;
+    padding: 7px 10px; border-radius: 7px; font-size: 12.5px; cursor: pointer; color: var(--text);
+  }
+  .settings-nav button:hover { background: var(--bg); }
+  .settings-nav button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .settings-content { flex: 1; overflow-y: auto; padding: 16px 22px; }
+  .set-group { margin-bottom: 22px; }
+  .set-group > h3 { font-size: 13px; font-weight: 600; padding-bottom: 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+  .set-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 2px; border-bottom: 1px solid #f1f2f4; font-size: 13px;
+  }
+  .set-row:last-child { border-bottom: none; }
+  .set-row .txt { flex: 1; min-width: 0; }
+  .set-row .txt .d { font-size: 11.5px; color: var(--text-3); }
+  .set-row input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; }
+  .set-row .select, .set-row .input { width: 180px; flex-shrink: 0; padding: 5px 9px; font-size: 12px; }
+  .set-row .radio-line { display: flex; gap: 14px; flex-shrink: 0; }
+  .set-row .radio-line label { display: flex; align-items: center; gap: 5px; font-size: 12.5px; cursor: pointer; }
+  .set-row .radio-line input { accent-color: var(--accent); }
+  .acct-row { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid #f1f2f4; }
+  .acct-row .av { width: 30px; height: 30px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+  .acct-row .who { flex: 1; }
+  .acct-row .who .n { font-size: 13px; font-weight: 600; }
+  .acct-row .who .s { font-size: 11.5px; color: var(--text-3); }
+  .key-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .key-table td { padding: 7px 2px; border-bottom: 1px solid #f1f2f4; }
+  .key-table td:last-child { text-align: right; }
+  kbd {
+    font-family: var(--mono); font-size: 11px; background: var(--bg);
+    border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 1px 7px;
+  }
+
+  /* ---------- toast ---------- */
+  .toast {
+    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%) translateY(20px);
+    background: #1f2329; color: #f9fafb; font-size: 12.5px;
+    padding: 9px 18px; border-radius: 9px; opacity: 0; pointer-events: none;
+    transition: all .25s; z-index: 99; box-shadow: 0 8px 24px rgba(0,0,0,.25);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <div class="switcher">
+    <span class="lab">GitDesk 界面草图</span>
+    <a href="index.html">主窗口</a>
+    <button data-screen="clone" class="active">克隆仓库</button>
+    <button data-screen="conflict">合并冲突</button>
+    <button data-screen="settings">设置</button>
+    <span class="note">示例数据 · 核心交互可点，其余为演示提示</span>
+  </div>
+
+  <!-- ============ 克隆仓库 ============ -->
+  <div class="screen active" id="screen-clone">
+    <div class="modal-stage" id="cloneStage">
+      <div class="modal" id="cloneModal">
+        <div class="modal-head">
+          <span class="t">克隆 / 新建仓库</span>
+          <button class="x" id="cloneClose" title="关闭">✕</button>
+        </div>
+        <div class="modal-tabs">
+          <button class="active" data-tab="clone">克隆远程仓库</button>
+          <button data-tab="init">新建本地仓库</button>
+          <button data-tab="add">添加已有仓库</button>
+        </div>
+        <form id="cloneForm">
+          <div class="modal-body">
+            <!-- 克隆 -->
+            <div class="tabpane" id="pane-clone">
+              <div class="field">
+                <label>源 URL <span class="req">*</span></label>
+                <input class="input mono" id="srcUrl" value="https://github.com/witson/oa-desktop.git" placeholder="https://… 或 git@… 或本地路径">
+                <div class="hint">支持 HTTPS / SSH / 本地路径</div>
+              </div>
+              <div class="field">
+                <label>目标路径 <span class="req">*</span></label>
+                <div class="with-btn">
+                  <input class="input mono" value="/Users/Witson/Code/oa-desktop">
+                  <button type="button" class="btn" data-demo="选择目标文件夹">浏览…</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>名称</label>
+                <input class="input" value="oa-desktop">
+                <div class="hint">默认取 URL 末段，可改为任意显示名</div>
+              </div>
+              <div class="adv-toggle" id="advToggle"><span id="advArrow">▸</span> 高级选项</div>
+              <div class="adv-box" id="advBox" style="display:none">
+                <div class="field">
+                  <label>检出分支</label>
+                  <select class="select"><option>默认分支（main）</option><option>develop</option><option>feature/graph-view</option></select>
+                </div>
+                <div class="field">
+                  <label>浅克隆深度</label>
+                  <input class="input" type="number" placeholder="留空 = 完整历史" min="1">
+                  <div class="hint">只拉取最近 N 次提交，大仓库可显著提速</div>
+                </div>
+                <label class="checkrow"><input type="checkbox"> 递归克隆子模块</label>
+              </div>
+            </div>
+            <!-- 新建 -->
+            <div class="tabpane" id="pane-init" style="display:none">
+              <div class="field">
+                <label>目标路径 <span class="req">*</span></label>
+                <div class="with-btn">
+                  <input class="input mono" value="/Users/Witson/Code/new-project">
+                  <button type="button" class="btn" data-demo="选择目标文件夹">浏览…</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>名称 <span class="req">*</span></label>
+                <input class="input" value="new-project">
+              </div>
+              <div class="field">
+                <label>初始分支</label>
+                <input class="input mono" value="main">
+              </div>
+              <label class="checkrow"><input type="checkbox" checked> 创建默认 .gitignore（Node / macOS / Windows）</label>
+              <label class="checkrow"><input type="checkbox"> 创建 README.md</label>
+            </div>
+            <!-- 添加 -->
+            <div class="tabpane" id="pane-add" style="display:none">
+              <div class="field">
+                <label>本地仓库路径 <span class="req">*</span></label>
+                <div class="with-btn">
+                  <input class="input mono" placeholder="选择已存在的 Git 仓库文件夹">
+                  <button type="button" class="btn" data-demo="选择仓库文件夹">浏览…</button>
+                </div>
+                <div class="hint">文件夹需已包含 .git；添加后出现在左侧仓库列表</div>
+              </div>
+              <div class="field">
+                <label>显示名称</label>
+                <input class="input" placeholder="默认取文件夹名">
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <span class="meta" id="cloneMeta">将克隆到 /Users/Witson/Code/oa-desktop</span>
+            <span class="grow"></span>
+            <button type="button" class="btn" id="cloneCancel">取消</button>
+            <button type="submit" class="btn primary" id="cloneGo">克隆</button>
+          </div>
+        </form>
+      </div>
+      <div class="reopen-chip" id="cloneReopen" style="display:none">对话框已关闭（草图演示）· 点击重新打开</div>
+    </div>
+  </div>
+
+  <!-- ============ 合并冲突 ============ -->
+  <div class="screen" id="screen-conflict">
+    <div class="merge-banner">
+      <span>⚠</span>
+      <span>正在合并 <span class="mono">feature/login</span> → <span class="mono">main</span></span>
+      <span class="badge amber" id="mergeRemain">剩余 2 处冲突</span>
+      <span class="grow"></span>
+      <button class="btn danger" id="abortMerge">中止合并</button>
+      <button class="btn primary" id="finishMerge" disabled>继续合并</button>
+    </div>
+    <div class="merge-main">
+      <div class="conflict-files">
+        <div class="cf-title">冲突文件 · 3</div>
+        <div class="cf-row selected" id="cfGraph">
+          <span class="st bad" id="cfGraphSt">✕</span>
+          <span class="fn"><span class="dir">src/components/</span>GraphView.vue</span>
+          <span class="badge red" id="cfGraphBadge">2</span>
+        </div>
+        <div class="cf-row" data-demo="git.rs 已解决，可查看合并结果">
+          <span class="st ok">✓</span>
+          <span class="fn"><span class="dir">src-tauri/src/</span>git.rs</span>
+          <span class="badge green">已解决</span>
+        </div>
+        <div class="cf-row" data-demo="laneLayout.js 已解决，可查看合并结果">
+          <span class="st ok">✓</span>
+          <span class="fn"><span class="dir">src/utils/</span>laneLayout.js</span>
+          <span class="badge green">已解决</span>
+        </div>
+      </div>
+
+      <div class="conflict-editor">
+        <div class="ce-head">
+          <span class="path">src/components/GraphView.vue</span>
+          <span class="badge blue">当前 · main</span>
+          <span class="badge green">传入 · feature/login</span>
+          <span class="meta">2 处冲突</span>
+        </div>
+        <div class="ce-body">
+          <div class="code-line"><span class="ln">40</span><span class="code">  methods: {</span></div>
+          <div class="code-line"><span class="ln">41</span><span class="code">    // 渲染提交图泳道</span></div>
+          <div class="code-line"><span class="ln">42</span><span class="code">    renderGraph(commits) {</span></div>
+
+          <div class="conflict-block" id="cb1">
+            <div class="cb-head" id="cb1Head">
+              <span>冲突 1 · 泳道配置</span>
+              <span class="acts">
+                <button data-pick="ours">采用当前</button>
+                <button data-pick="theirs">采用传入</button>
+                <button data-pick="both">保留双方</button>
+                <button data-demo="手动编辑：在编辑器中打开此文件">手动编辑</button>
+              </span>
+            </div>
+            <div class="cb-marker code-line"><span class="ln"></span><span class="code">&lt;&lt;&lt;&lt;&lt;&lt;&lt; main（当前）</span></div>
+            <div class="cb-side ours" id="cb1Ours">
+              <span class="side-tag">当前分支 main</span>
+              <div class="code-line"><span class="ln">43</span><span class="code">      const lanes = layoutLanes(commits, {</span></div>
+              <div class="code-line"><span class="ln">44</span><span class="code">        maxLanes: 8,</span></div>
+              <div class="code-line"><span class="ln">45</span><span class="code">        compact: true,</span></div>
+              <div class="code-line"><span class="ln">46</span><span class="code">      })</span></div>
+            </div>
+            <div class="cb-marker code-line"><span class="ln"></span><span class="code">=======</span></div>
+            <div class="cb-side theirs" id="cb1Theirs">
+              <span class="side-tag">传入分支 feature/login</span>
+              <div class="code-line"><span class="ln">43</span><span class="code">      const lanes = layoutLanes(commits, {</span></div>
+              <div class="code-line"><span class="ln">44</span><span class="code">        maxLanes: 12,</span></div>
+              <div class="code-line"><span class="ln">45</span><span class="code">        compact: false,</span></div>
+              <div class="code-line"><span class="ln">46</span><span class="code">        colorMode: 'branch',</span></div>
+              <div class="code-line"><span class="ln">47</span><span class="code">      })</span></div>
+            </div>
+            <div class="cb-marker code-line"><span class="ln"></span><span class="code">&gt;&gt;&gt;&gt;&gt;&gt;&gt; feature/login（传入）</span></div>
+          </div>
+
+          <div class="code-line"><span class="ln">48</span><span class="code">      return lanes.map(l =&gt; l.x)</span></div>
+          <div class="code-line"><span class="ln">49</span><span class="code">    },</span></div>
+          <div class="code-line"><span class="ln">50</span><span class="code">    onCommitClick(commit) {</span></div>
+
+          <div class="conflict-block" id="cb2">
+            <div class="cb-head" id="cb2Head">
+              <span>冲突 2 · 点击事件</span>
+              <span class="acts">
+                <button data-pick="ours">采用当前</button>
+                <button data-pick="theirs">采用传入</button>
+                <button data-pick="both">保留双方</button>
+                <button data-demo="手动编辑：在编辑器中打开此文件">手动编辑</button>
+              </span>
+            </div>
+            <div class="cb-marker code-line"><span class="ln"></span><span class="code">&lt;&lt;&lt;&lt;&lt;&lt;&lt; main（当前）</span></div>
+            <div class="cb-side ours" id="cb2Ours">
+              <span class="side-tag">当前分支 main</span>
+              <div class="code-line"><span class="ln">51</span><span class="code">      this.$emit('select', commit.id)</span></div>
+            </div>
+            <div class="cb-marker code-line"><span class="ln"></span><span class="code">=======</span></div>
+            <div class="cb-side theirs" id="cb2Theirs">
+              <span class="side-tag">传入分支 feature/login</span>
+              <div class="code-line"><span class="ln">51</span><span class="code">      this.$emit('select', commit)</span></div>
+              <div class="code-line"><span class="ln">52</span><span class="code">      this.loadDiff(commit)</span></div>
+            </div>
+            <div class="cb-marker code-line"><span class="ln"></span><span class="code">&gt;&gt;&gt;&gt;&gt;&gt;&gt; feature/login（传入）</span></div>
+          </div>
+
+          <div class="code-line"><span class="ln">53</span><span class="code">    },</span></div>
+          <div class="code-line"><span class="ln">54</span><span class="code">  },</span></div>
+        </div>
+      </div>
+
+      <div class="merge-result">
+        <div class="mr-head">合并结果预览<span class="sub">随选边实时更新</span></div>
+        <div class="mr-body" id="mrBody"></div>
+      </div>
+    </div>
+    <div class="merge-status">
+      <span id="mergeProgress">已解决 0 / 2 处冲突</span>
+      <span>解决全部冲突后「继续合并」将创建合并提交</span>
+      <span style="margin-left:auto" class="badge amber">合并进行中 · 工作区已锁定</span>
+    </div>
+  </div>
+
+  <!-- ============ 设置 ============ -->
+  <div class="screen" id="screen-settings">
+    <div class="settings-wrap">
+      <div class="settings">
+        <div class="modal-head">
+          <span class="t">设置</span>
+          <button class="x" data-demo="关闭设置（草图演示）" title="关闭">✕</button>
+        </div>
+        <div class="settings-body">
+          <div class="settings-nav">
+            <button class="active" data-anchor="g-general">通用</button>
+            <button data-anchor="g-appearance">外观</button>
+            <button data-anchor="g-git">Git</button>
+            <button data-anchor="g-account">账户</button>
+            <button data-anchor="g-keys">快捷键</button>
+            <button data-anchor="g-about">关于</button>
+          </div>
+          <div class="settings-content" id="settingsContent">
+            <div class="set-group" id="g-general">
+              <h3>通用</h3>
+              <div class="set-row">
+                <input type="checkbox" checked id="s1">
+                <div class="txt"><label for="s1">启动时恢复上次打开的仓库</label><div class="d">关闭后再打开，直接回到上次的仓库与分支</div></div>
+              </div>
+              <div class="set-row">
+                <input type="checkbox" checked id="s2">
+                <div class="txt"><label for="s2">关闭前确认未提交变更</label><div class="d">有未提交文件时弹出确认，避免误关丢失现场</div></div>
+              </div>
+              <div class="set-row">
+                <input type="checkbox" id="s3">
+                <div class="txt"><label for="s3">自动检查更新</label><div class="d">每周检查一次新版本，仅提示不自动安装</div></div>
+              </div>
+            </div>
+
+            <div class="set-group" id="g-appearance">
+              <h3>外观</h3>
+              <div class="set-row">
+                <div class="txt">主题<div class="d">界面整体配色</div></div>
+                <div class="radio-line">
+                  <label><input type="radio" name="theme" checked> 浅色</label>
+                  <label><input type="radio" name="theme"> 深色</label>
+                  <label><input type="radio" name="theme"> 跟随系统</label>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="txt">界面字号<div class="d">列表与面板的文字大小</div></div>
+                <select class="select"><option>12</option><option selected>13（默认）</option><option>14</option><option>15</option></select>
+              </div>
+              <div class="set-row">
+                <div class="txt">等宽字体<div class="d">diff、哈希与分支名使用的字体</div></div>
+                <select class="select"><option selected>SF Mono</option><option>Menlo</option><option>JetBrains Mono</option><option>Consolas</option></select>
+              </div>
+            </div>
+
+            <div class="set-group" id="g-git">
+              <h3>Git</h3>
+              <div class="set-row">
+                <div class="txt">默认分支名<div class="d">新建仓库时的初始分支</div></div>
+                <input class="input mono" value="main">
+              </div>
+              <div class="set-row">
+                <div class="txt">拉取策略<div class="d">「拉取」按钮的默认行为</div></div>
+                <div class="radio-line">
+                  <label><input type="radio" name="pull" checked> 合并</label>
+                  <label><input type="radio" name="pull"> 变基</label>
+                  <label><input type="radio" name="pull"> 仅快进</label>
+                </div>
+              </div>
+              <div class="set-row">
+                <input type="checkbox" id="s4">
+                <div class="txt"><label for="s4">提交时自动暂存已跟踪文件</label><div class="d">未暂存的修改文件在提交时一并纳入（git commit -a）</div></div>
+              </div>
+              <div class="set-row">
+                <input type="checkbox" checked id="s5">
+                <div class="txt"><label for="s5">推送前检查远端更新</label><div class="d">远端有新提交时先提示拉取，避免非快进推送被拒</div></div>
+              </div>
+            </div>
+
+            <div class="set-group" id="g-account">
+              <h3>账户</h3>
+              <div class="acct-row">
+                <div class="av">G</div>
+                <div class="who"><div class="n">GitHub</div><div class="s">已绑定 @witson · 用于私有仓库克隆与推送</div></div>
+                <span class="badge green">已连接</span>
+                <button class="btn" data-demo="解绑 GitHub（草图演示）">解绑</button>
+              </div>
+              <div class="acct-row">
+                <div class="av" style="background:var(--red-soft);color:var(--red)">G</div>
+                <div class="who"><div class="n">Gitee</div><div class="s">未绑定 · 绑定后可同步发行版与仓库</div></div>
+                <button class="btn primary" data-demo="跳转 Gitee 授权（草图演示）">绑定</button>
+              </div>
+            </div>
+
+            <div class="set-group" id="g-keys">
+              <h3>快捷键</h3>
+              <table class="key-table">
+                <tr><td>提交</td><td><kbd>⌘</kbd> <kbd>Enter</kbd></td></tr>
+                <tr><td>推送</td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>P</kbd></td></tr>
+                <tr><td>拉取</td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>L</kbd></td></tr>
+                <tr><td>抓取全部远端</td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>F</kbd></td></tr>
+                <tr><td>新建分支</td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>N</kbd></td></tr>
+                <tr><td>贮藏 / 弹出贮藏</td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>S</kbd> / <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>O</kbd></td></tr>
+                <tr><td>打开终端</td><td><kbd>⌘</kbd> <kbd>`</kbd></td></tr>
+              </table>
+            </div>
+
+            <div class="set-group" id="g-about">
+              <h3>关于</h3>
+              <div class="set-row"><div class="txt">GitDesk<div class="d">版本 0.1.0（草图）· Tauri 2 + Vue 3</div></div></div>
+              <div class="set-row"><div class="txt">开源许可<div class="d">MIT</div></div><button class="btn" data-demo="打开项目主页（草图演示）">项目主页</button></div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" id="resetSettings">恢复默认</button>
+          <span class="meta">更改即时生效</span>
+          <span class="grow"></span>
+          <button class="btn primary" data-demo="设置已保存（草图演示）">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  var toastEl = document.getElementById('toast'), toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2200);
+  }
+
+  /* 屏幕切换 */
+  var switchBtns = document.querySelectorAll('.switcher button[data-screen]');
+  function showScreen(name) {
+    switchBtns.forEach(function (x) { x.classList.toggle('active', x.dataset.screen === name); });
+    document.querySelectorAll('.screen').forEach(function (s) { s.classList.remove('active'); });
+    document.getElementById('screen-' + name).classList.add('active');
+  }
+  switchBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      showScreen(b.dataset.screen);
+      history.replaceState(null, '', '#' + b.dataset.screen);
+    });
+  });
+  var hash = location.hash.replace('#', '');
+  if (hash && document.getElementById('screen-' + hash)) showScreen(hash);
+
+  /* 演示提示按钮 */
+  document.querySelectorAll('[data-demo]').forEach(function (el) {
+    el.addEventListener('click', function (e) { e.preventDefault(); toast(el.dataset.demo); });
+  });
+
+  /* ---------- 克隆对话框 ---------- */
+  var cloneModal = document.getElementById('cloneModal');
+  var cloneReopen = document.getElementById('cloneReopen');
+  var cloneStage = document.getElementById('cloneStage');
+  var cloneGo = document.getElementById('cloneGo');
+  var cloneMeta = document.getElementById('cloneMeta');
+  var tabLabels = { clone: '克隆', init: '创建', add: '添加' };
+  var tabMetas = {
+    clone: '将克隆到 /Users/Witson/Code/oa-desktop',
+    init: '将在目标路径执行 git init',
+    add: '仅加入仓库列表，不改动磁盘内容'
+  };
+  document.querySelectorAll('.modal-tabs button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.modal-tabs button').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      document.querySelectorAll('.tabpane').forEach(function (p) { p.style.display = 'none'; });
+      document.getElementById('pane-' + b.dataset.tab).style.display = 'block';
+      cloneGo.textContent = tabLabels[b.dataset.tab];
+      cloneMeta.textContent = tabMetas[b.dataset.tab];
+    });
+  });
+  document.getElementById('advToggle').addEventListener('click', function () {
+    var box = document.getElementById('advBox');
+    var open = box.style.display !== 'none';
+    box.style.display = open ? 'none' : 'block';
+    document.getElementById('advArrow').textContent = open ? '▸' : '▾';
+  });
+  function closeClone() { cloneModal.style.display = 'none'; cloneReopen.style.display = 'block'; }
+  function openClone() { cloneModal.style.display = 'flex'; cloneReopen.style.display = 'none'; }
+  document.getElementById('cloneClose').addEventListener('click', closeClone);
+  document.getElementById('cloneCancel').addEventListener('click', closeClone);
+  cloneReopen.addEventListener('click', openClone);
+  cloneStage.addEventListener('mousedown', function (e) { if (e.target === cloneStage) closeClone(); });
+  document.getElementById('cloneForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    toast('草图演示：' + cloneGo.textContent + '任务已加入队列');
+  });
+
+  /* ---------- 合并冲突 ---------- */
+  var picks = { cb1: null, cb2: null };
+  var sideText = {
+    cb1: {
+      ours: ['      const lanes = layoutLanes(commits, {', '        maxLanes: 8,', '        compact: true,', '      })'],
+      theirs: ['      const lanes = layoutLanes(commits, {', '        maxLanes: 12,', '        compact: false,', "        colorMode: 'branch',", '      })']
+    },
+    cb2: {
+      ours: ["      this.$emit('select', commit.id)"],
+      theirs: ["      this.$emit('select', commit)", '      this.loadDiff(commit)']
+    }
+  };
+  var pickLabels = { ours: '已采用当前分支', theirs: '已采用传入分支', both: '已保留双方' };
+
+  function renderResult() {
+    var html = '';
+    html += '<div class="code-line"><span class="code">  methods: {</span></div>';
+    html += '<div class="code-line"><span class="code">    renderGraph(commits) {</span></div>';
+    html += blockResult('cb1', '冲突 1 · 泳道配置');
+    html += '<div class="code-line"><span class="code">      return lanes.map(l =&gt; l.x)</span></div>';
+    html += '<div class="code-line"><span class="code">    },</span></div>';
+    html += '<div class="code-line"><span class="code">    onCommitClick(commit) {</span></div>';
+    html += blockResult('cb2', '冲突 2 · 点击事件');
+    html += '<div class="code-line"><span class="code">    },</span></div>';
+    html += '<div class="code-line"><span class="code">  },</span></div>';
+    document.getElementById('mrBody').innerHTML = html;
+  }
+  function blockResult(id, label) {
+    var p = picks[id];
+    if (!p) return '<div class="mr-pending">⏳ ' + label + '：待选择</div>';
+    var lines = p === 'both' ? sideText[id].ours.concat(sideText[id].theirs) : sideText[id][p];
+    return lines.map(function (l) {
+      return '<div class="code-line"><span class="code">' + l.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span></div>';
+    }).join('');
+  }
+  function refreshMerge() {
+    var done = (picks.cb1 ? 1 : 0) + (picks.cb2 ? 1 : 0);
+    document.getElementById('mergeProgress').textContent = '已解决 ' + done + ' / 2 处冲突';
+    var remain = document.getElementById('mergeRemain');
+    var finish = document.getElementById('finishMerge');
+    if (done === 2) {
+      remain.textContent = '冲突已全部解决';
+      remain.className = 'badge green';
+      finish.disabled = false;
+      document.getElementById('cfGraphSt').textContent = '✓';
+      document.getElementById('cfGraphSt').className = 'st ok';
+      document.getElementById('cfGraphBadge').textContent = '已解决';
+      document.getElementById('cfGraphBadge').className = 'badge green';
+    } else {
+      remain.textContent = '剩余 ' + (2 - done) + ' 处冲突';
+      remain.className = 'badge amber';
+      finish.disabled = true;
+    }
+    renderResult();
+  }
+  document.querySelectorAll('.conflict-block').forEach(function (block) {
+    var id = block.id;
+    block.querySelectorAll('[data-pick]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        picks[id] = btn.dataset.pick;
+        var head = document.getElementById(id + 'Head');
+        head.classList.add('resolved');
+        head.querySelector('span').textContent = pickLabels[picks[id]] + ' · 可重新选择';
+        document.getElementById(id + 'Ours').classList.toggle('dim', picks[id] === 'theirs');
+        document.getElementById(id + 'Theirs').classList.toggle('dim', picks[id] === 'ours');
+        block.querySelectorAll('.cb-marker').forEach(function (m) { m.style.display = 'none'; });
+        refreshMerge();
+      });
+    });
+  });
+  document.getElementById('abortMerge').addEventListener('click', function () {
+    if (confirm('中止合并将丢弃所有已解决的冲突结果，工作区回到合并前状态。确定中止？')) {
+      toast('草图演示：已中止合并（git merge --abort）');
+    }
+  });
+  document.getElementById('finishMerge').addEventListener('click', function () {
+    toast('草图演示：创建合并提交 merge feature/login → main');
+  });
+  refreshMerge();
+
+  /* ---------- 设置 ---------- */
+  var navBtns = document.querySelectorAll('.settings-nav button');
+  navBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      navBtns.forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      document.getElementById(b.dataset.anchor).scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  document.getElementById('resetSettings').addEventListener('click', function () {
+    if (confirm('恢复默认将重置本页所有设置项，确定？')) toast('草图演示：已恢复默认设置');
+  });
+</script>
+</body>
+</html>

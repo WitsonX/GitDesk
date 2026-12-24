@@ -1,0 +1,384 @@
+import { reactive } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { splitStatus } from "./gitutil.js";
+import { recentRepos, removeRecent } from "./recent.js";
+import { loadGroups, saveGroups, newId } from "./repogroups.js";
+
+const groupState = loadGroups();
+
+export const store = reactive({
+  repo: null,
+  repos: recentRepos(),
+  groups: groupState.groups,
+  membership: groupState.membership,
+  order: groupState.order,
+  colors: groupState.colors,
+  aliases: groupState.aliases,
+  entries: [],
+  commits: [],
+  branches: [],
+  tags: [],
+  stashes: [],
+  selectedPath: null,
+  selectedStaged: false,
+  diff: "",
+  selectedCommit: null,
+  commitFiles: [],
+  commitDiff: "",
+  commitPath: null,
+  busy: false,
+  error: "",
+  commitTrigger: 0,
+  pendingInit: null,
+  authPrompt: null,
+});
+
+export const stagedFiles = () => splitStatus(store.entries).staged;
+export const unstagedFiles = () => splitStatus(store.entries).unstaged;
+export const untrackedFiles = () => splitStatus(store.entries).untracked;
+
+function fail(e) {
+  store.error = typeof e === "string" ? e : (e && e.message) || String(e);
+}
+
+export async function openRepo(path) {
+  try {
+    store.busy = true;
+    store.repo = await invoke("open_repo", { path });
+    localStorage.setItem("gitdesk.lastRepo", store.repo.path);
+    store.selectedPath = null;
+    store.diff = "";
+    clearCommit();
+    await refreshAll();
+    return true;
+  } catch (e) { fail(e); return false; } finally { store.busy = false; }
+}
+
+export async function addRepoPaths(paths, groupId = null) {
+  let firstNonRepo = null;
+  for (const p of paths) {
+    try {
+      const ok = await invoke("check_repo", { path: p });
+      if (ok) {
+        if (groupId) moveRepo(p, groupId, null);
+        await openRepo(p);
+      } else if (!firstNonRepo) firstNonRepo = p;
+    } catch (e) { fail(e); }
+  }
+  if (firstNonRepo) store.pendingInit = firstNonRepo;
+}
+
+export async function openIn(kind, path) {
+  try { await invoke("open_in", { kind, path }); } catch (e) { fail(e); }
+}
+
+export async function refreshSummary() {
+  try { store.repo = await invoke("current_repo"); } catch (e) { fail(e); }
+}
+
+export async function refreshStatus() {
+  try { store.entries = await invoke("repo_status"); } catch (e) { fail(e); }
+}
+
+export async function refreshAll() {
+  if (!store.repo) return;
+  try {
+    const [entries, commits, branches, tags, stashes] = await Promise.all([
+      invoke("repo_status"),
+      invoke("repo_log", { limit: 200 }),
+      invoke("branches"),
+      invoke("tags"),
+      invoke("stashes"),
+    ]);
+    store.entries = entries;
+    store.commits = commits;
+    store.branches = branches;
+    store.tags = tags;
+    store.stashes = stashes;
+    await refreshSummary();
+  } catch (e) { fail(e); }
+}
+
+export async function selectFile(path, staged) {
+  store.selectedPath = path;
+  store.selectedStaged = staged;
+  try {
+    store.diff = await invoke("file_diff", { path, staged });
+  } catch (e) { fail(e); store.diff = ""; }
+}
+
+export function clearCommit() {
+  store.selectedCommit = null;
+  store.commitFiles = [];
+  store.commitDiff = "";
+  store.commitPath = null;
+}
+
+export function selectedCommitInfo() {
+  return store.commits.find((c) => c.hash === store.selectedCommit) || null;
+}
+
+export async function selectCommit(hash) {
+  if (store.selectedCommit === hash) { clearCommit(); return; }
+  store.selectedCommit = hash;
+  store.commitPath = null;
+  store.commitDiff = "";
+  try {
+    store.commitFiles = await invoke("commit_files", { hash });
+    if (store.commitFiles.length) await selectCommitFile(store.commitFiles[0].path);
+  } catch (e) { fail(e); store.commitFiles = []; }
+}
+
+export async function selectCommitFile(path) {
+  store.commitPath = path;
+  try {
+    store.commitDiff = await invoke("commit_diff", { hash: store.selectedCommit, path });
+  } catch (e) { fail(e); store.commitDiff = ""; }
+}
+
+export async function stage(paths) {
+  try {
+    await invoke("stage_files", { paths });
+    await refreshStatus();
+    await refreshSummary();
+  } catch (e) { fail(e); }
+}
+
+export async function unstage(paths) {
+  try {
+    await invoke("unstage_files", { paths });
+    await refreshStatus();
+    await refreshSummary();
+  } catch (e) { fail(e); }
+}
+
+export async function doCommit(message, amend) {
+  const hash = await invoke("commit", { message, amend });
+  await refreshAll();
+  return hash;
+}
+
+export async function doFetch() { return netOp(() => invoke("fetch")); }
+export async function doPull() { return netOp(() => invoke("pull")); }
+export async function doPush() { return netOp(() => invoke("push")); }
+
+let pendingRetry = null;
+
+async function netOp(run) {
+  try {
+    await run();
+    await refreshAll();
+    return { ok: true };
+  } catch (e) {
+    if (String(e).includes("远端需要登录")) {
+      await showAuthPrompt(run);
+      return { needsAuth: true };
+    }
+    throw e;
+  }
+}
+
+function readRemoteUsers() {
+  try { return JSON.parse(localStorage.getItem("gitdesk.remoteUsers")) || {}; } catch { return {}; }
+}
+
+async function showAuthPrompt(retry) {
+  pendingRetry = retry || null;
+  const info = { url: "", protocol: "", host: "", username: "" };
+  try {
+    const path = store.repo ? store.repo.path : "";
+    Object.assign(info, await invoke("remote_info", { path }));
+  } catch { /* 没有远端时保留空信息 */ }
+  if (!info.username) info.username = readRemoteUsers()[info.host] || "";
+  store.authPrompt = info;
+}
+
+export function promptRemoteLogin() {
+  if (store.repo) return showAuthPrompt(null);
+}
+
+export function closeAuthPrompt() {
+  store.authPrompt = null;
+  pendingRetry = null;
+}
+
+export async function submitAuth(username, password) {
+  const info = store.authPrompt;
+  if (!info) return;
+  await invoke("save_credential", {
+    protocol: info.protocol,
+    host: info.host,
+    username,
+    password,
+  });
+  const users = readRemoteUsers();
+  users[info.host] = username.trim();
+  localStorage.setItem("gitdesk.remoteUsers", JSON.stringify(users));
+  const retry = pendingRetry;
+  store.authPrompt = null;
+  pendingRetry = null;
+  if (retry) {
+    try { await retry(); await refreshAll(); }
+    catch (e) { fail(e); }
+  }
+}
+
+export async function cloneRepo(url, dest) {
+  const summary = await invoke("clone_repo", { url, dest });
+  await openRepo(summary.path);
+  return summary;
+}
+
+export async function initRepo(path, branch) {
+  const summary = await invoke("init_repo", { path, branch });
+  await openRepo(summary.path);
+  return summary;
+}
+
+export async function abortMerge() {
+  await invoke("abort_merge");
+  await refreshAll();
+}
+
+const gToken = (id) => "g:" + id;
+const rToken = (path) => "r:" + path;
+const pkey = (pid) => pid || "root";
+
+function persistGroups() {
+  saveGroups({
+    groups: store.groups,
+    membership: store.membership,
+    order: store.order,
+    colors: store.colors,
+    aliases: store.aliases,
+  });
+}
+
+export function treeTokens(parentId) {
+  const pid = parentId || null;
+  const valid = [];
+  for (const g of store.groups) if ((g.parentId || null) === pid) valid.push(gToken(g.id));
+  for (const r of store.repos) if ((store.membership[r.path] || null) === pid) valid.push(rToken(r.path));
+  const validSet = new Set(valid);
+  const out = (store.order[pkey(pid)] || []).filter((t) => validSet.has(t));
+  const seen = new Set(out);
+  for (const t of valid) if (!seen.has(t)) out.push(t);
+  return out;
+}
+
+function insertToken(parentId, token, before) {
+  const pid = parentId || null;
+  const list = treeTokens(pid).filter((x) => x !== token);
+  const i = before ? list.indexOf(before) : -1;
+  if (i >= 0) list.splice(i, 0, token); else list.push(token);
+  store.order[pkey(pid)] = list;
+  persistGroups();
+}
+
+export function addGroup(name, parentId = null) {
+  const pid = parentId || null;
+  const g = { id: newId(), name: name || "新分组", parentId: pid, open: true };
+  store.groups.push(g);
+  if (pid) {
+    const p = store.groups.find((x) => x.id === pid);
+    if (p) p.open = true;
+    persistGroups();
+  }
+  insertToken(pid, gToken(g.id), null);
+  return g;
+}
+
+export function renameGroup(id, name) {
+  const g = store.groups.find((x) => x.id === id);
+  if (g && name.trim()) { g.name = name.trim(); persistGroups(); }
+}
+
+export function renameRepo(path, name) {
+  const n = (name || "").trim();
+  if (n) store.aliases[path] = n;
+  else delete store.aliases[path];
+  persistGroups();
+}
+
+export function setItemColor(key, color) {
+  if (color) store.colors[key] = color;
+  else delete store.colors[key];
+  persistGroups();
+}
+
+export function setGroupOpen(id, open) {
+  const g = store.groups.find((x) => x.id === id);
+  if (g && g.open !== open) { g.open = open; persistGroups(); }
+}
+
+export function toggleGroup(id) {
+  const g = store.groups.find((x) => x.id === id);
+  if (g) setGroupOpen(id, !g.open);
+}
+
+export function deleteGroup(id) {
+  const g = store.groups.find((x) => x.id === id);
+  if (!g) return;
+  const parent = g.parentId || null;
+  const kids = treeTokens(id);
+  const list = treeTokens(parent);
+  const i = list.indexOf(gToken(id));
+  if (i >= 0) list.splice(i, 1, ...kids);
+  else list.push(...kids);
+  store.order[pkey(parent)] = list;
+  delete store.order[id];
+  delete store.colors[gToken(id)];
+  store.groups.forEach((x) => { if (x.parentId === id) x.parentId = parent; });
+  for (const p of Object.keys(store.membership)) {
+    if (store.membership[p] === id) {
+      if (parent) store.membership[p] = parent;
+      else delete store.membership[p];
+    }
+  }
+  store.groups = store.groups.filter((x) => x.id !== id);
+  persistGroups();
+}
+
+export function moveRepo(path, groupId, before = null) {
+  const target = groupId && store.groups.some((g) => g.id === groupId) ? groupId : null;
+  const oldParent = store.membership[path] || null;
+  store.order[pkey(oldParent)] = treeTokens(oldParent).filter((x) => x !== rToken(path));
+  if (target) store.membership[path] = target;
+  else delete store.membership[path];
+  if (target) {
+    const pg = store.groups.find((x) => x.id === target);
+    if (pg) pg.open = true;
+  }
+  insertToken(target, rToken(path), before);
+}
+
+export function moveGroup(id, parentId, before = null) {
+  const g = store.groups.find((x) => x.id === id);
+  if (!g) return;
+  const target = parentId && store.groups.some((x) => x.id === parentId) ? parentId : null;
+  let cur = target;
+  while (cur) {
+    if (cur === id) return;
+    const pg = store.groups.find((x) => x.id === cur);
+    cur = pg ? pg.parentId : null;
+  }
+  const oldParent = g.parentId || null;
+  store.order[pkey(oldParent)] = treeTokens(oldParent).filter((x) => x !== gToken(id));
+  g.parentId = target;
+  if (target) {
+    const pg = store.groups.find((x) => x.id === target);
+    if (pg) pg.open = true;
+  }
+  insertToken(target, gToken(id), before);
+}
+
+export function forgetRepo(path) {
+  const parent = store.membership[path] || null;
+  store.order[pkey(parent)] = treeTokens(parent).filter((x) => x !== rToken(path));
+  removeRecent(path);
+  delete store.membership[path];
+  delete store.aliases[path];
+  delete store.colors[rToken(path)];
+  store.repos = recentRepos();
+  persistGroups();
+}

@@ -1,0 +1,454 @@
+<template>
+  <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" @scroll="menu = null">
+    <div class="side-title">仓库
+      <span class="title-actions">
+        <span class="add add-drop" title="克隆 / 添加仓库 / 新建分组" @click="openAddMenu($event)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
+        </span>
+      </span>
+    </div>
+    <div class="repo-tree" :class="{ 'drop-root': dropTarget && dropTarget.pos === 'end' }" ref="tree"
+         @contextmenu.self.prevent="openMenu($event, { kind: 'blank' })">
+      <template v-for="row in treeRows" :key="row.key">
+        <div v-if="row.kind === 'group'" class="rgroup" :class="rowClasses(row)" :style="{ paddingLeft: (row.depth * 14 + 6) + 'px' }"
+             :data-row-key="row.key"
+             @pointerdown="onRowPointerDown($event, { kind: 'group', id: row.id })" @click="onRowClick(toggle, row.id)"
+             @contextmenu.prevent.stop="openMenu($event, { kind: 'group', g: row.g })">
+          <span class="tw">
+            <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+              <path v-if="row.open" d="M1 2.5h8L5 8.2z" />
+              <path v-else d="M2.8 1l5.4 4-5.4 4z" />
+            </svg>
+          </span>
+          <input v-if="isEditing('g', row.id)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+                 @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
+          <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
+          <span class="gcount">{{ row.count }}</span>
+        </div>
+        <div v-else class="repo" :class="rowClasses(row)" :style="{ paddingLeft: (row.depth * 14 + 8) + 'px' }"
+             :data-row-key="row.key"
+             @pointerdown="onRowPointerDown($event, { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
+             @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r })">
+          <span class="dot" :class="{ dirty: isActive(row.r) && store.repo.changes > 0 }"></span>
+          <div class="rmeta">
+            <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+                   @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
+            <div v-else class="rname" :style="colorStyle(row.key)">{{ row.name }}</div>
+            <div class="rbranch">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}<template v-if="isActive(row.r) && store.repo.changes"> · {{ store.repo.changes }} 个变更</template></div>
+          </div>
+        </div>
+      </template>
+      <div v-if="!treeRows.length" class="rempty">点 ＋ 添加仓库，或把文件夹拖到这里</div>
+    </div>
+
+    <div class="side-title" style="margin-top:8px">{{ store.repo ? store.repo.name : "" }}</div>
+    <div class="tree">
+      <div class="tgroup" @click="open.branches = !open.branches">{{ open.branches ? "▾" : "▸" }} 分支</div>
+      <template v-if="open.branches">
+        <div class="titem" v-for="b in localBranches" :key="b.name" :class="{ active: b.current }" @click="demo('切换分支 ' + b.name)">
+          <span class="glyph">⑂</span>{{ b.name }}
+        </div>
+      </template>
+
+      <div class="tgroup" @click="open.remotes = !open.remotes">{{ open.remotes ? "▾" : "▸" }} 远端</div>
+      <template v-if="open.remotes">
+        <div class="titem" v-for="b in remoteBranches" :key="b.name" @click="demo('远端分支 ' + b.name)">
+          <span class="glyph">☁</span>{{ b.name }}
+        </div>
+        <div class="titem" v-if="!remoteBranches.length" style="color:var(--text-3)">（无远端）</div>
+      </template>
+
+      <div class="tgroup" @click="open.tags = !open.tags">{{ open.tags ? "▾" : "▸" }} 标签</div>
+      <template v-if="open.tags">
+        <div class="titem" v-for="t in store.tags" :key="t" @click="demo('标签 ' + t)"><span class="glyph">🏷</span>{{ t }}</div>
+        <div class="titem" v-if="!store.tags.length" style="color:var(--text-3)">（无标签）</div>
+      </template>
+
+      <div class="tgroup" @click="open.stashes = !open.stashes">{{ open.stashes ? "▾" : "▸" }} 贮藏</div>
+      <template v-if="open.stashes">
+        <div class="titem" v-for="(s, i) in store.stashes" :key="i" @click="demo('贮藏 ' + s)"><span class="glyph">🗃</span>{{ s }}</div>
+        <div class="titem" v-if="!store.stashes.length" style="color:var(--text-3)">（无贮藏）</div>
+      </template>
+    </div>
+
+    <div v-if="menu" class="ctx-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop @contextmenu.prevent>
+      <template v-for="(it, i) in menu.items" :key="i">
+        <div v-if="it.sep" class="ctx-sep"></div>
+        <template v-else-if="it.colors">
+          <div v-if="menu.showColors" class="ctx-colors">
+            <div class="lab">字体颜色</div>
+            <div class="swatches">
+              <span v-for="c in palette" :key="c" class="swatch" :style="{ background: c }" @click="applyColor(c)"></span>
+            </div>
+            <div class="ctx-item" @click="applyColor(null)">恢复默认颜色</div>
+          </div>
+        </template>
+        <div v-else class="ctx-item" :class="{ danger: it.danger }" @click="runMenu(it)">{{ it.label }}</div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<script>
+import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin } from "../store.js";
+import { pickFolder } from "../dialog.js";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+
+const PALETTE = ["#dc2626", "#d97706", "#ca8a04", "#059669", "#0891b2", "#2563eb", "#7c3aed", "#db2777"];
+
+export default {
+  name: "AppSidebar",
+  inject: ["toast"],
+  emits: ["open-clone"],
+  data() {
+    return {
+      store,
+      dragOver: false,
+      open: { branches: true, remotes: true, tags: false, stashes: true },
+      editing: null,
+      pendingDrag: null,
+      dragItem: null,
+      dropTarget: null,
+      suppressClick: false,
+      menu: null,
+      palette: PALETTE,
+    };
+  },
+  async mounted() {
+    window.addEventListener("mousedown", this.onGlobalMouseDown);
+    window.addEventListener("keydown", this.onGlobalKey);
+    window.addEventListener("pointermove", this.onPointerMove);
+    window.addEventListener("pointerup", this.onPointerUp);
+    window.addEventListener("pointercancel", this.onPointerCancel);
+    window.addEventListener("click", this.onCaptureClick, true);
+    if (!window.__TAURI_INTERNALS__) return;
+    this.unlistenDrop = await getCurrentWebview().onDragDropEvent((e) => this.onExternalDrag(e.payload));
+  },
+  beforeUnmount() {
+    window.removeEventListener("mousedown", this.onGlobalMouseDown);
+    window.removeEventListener("keydown", this.onGlobalKey);
+    window.removeEventListener("pointermove", this.onPointerMove);
+    window.removeEventListener("pointerup", this.onPointerUp);
+    window.removeEventListener("pointercancel", this.onPointerCancel);
+    window.removeEventListener("click", this.onCaptureClick, true);
+    if (this.unlistenDrop) this.unlistenDrop();
+  },
+  computed: {
+    localBranches() { return this.store.branches.filter((b) => b.kind === "local"); },
+    remoteBranches() { return this.store.branches.filter((b) => b.kind === "remote"); },
+    finderLabel() { return /Windows/i.test(navigator.userAgent) ? "在资源管理器中打开" : "在访达中打开"; },
+    treeRows() {
+      const rows = [];
+      const walk = (pid, depth) => {
+        for (const t of treeTokens(pid)) {
+          if (t.startsWith("g:")) {
+            const g = this.store.groups.find((x) => x.id === t.slice(2));
+            if (!g) continue;
+            rows.push({ kind: "group", key: t, id: g.id, g, name: g.name, open: g.open, depth, count: this.countRepos(g.id) });
+            if (g.open) walk(g.id, depth + 1);
+          } else {
+            const r = this.store.repos.find((x) => x.path === t.slice(2));
+            if (!r) continue;
+            rows.push({ kind: "repo", key: t, r, name: this.store.aliases[r.path] || r.name, depth });
+          }
+        }
+      };
+      walk(null, 0);
+      return rows;
+    },
+  },
+  methods: {
+    isActive(r) { return this.store.repo && r.path === this.store.repo.path; },
+    countRepos(gid) {
+      let n = 0;
+      for (const p of Object.keys(this.store.membership)) if (this.store.membership[p] === gid) n++;
+      for (const g of this.store.groups) if (g.parentId === gid) n += this.countRepos(g.id);
+      return n;
+    },
+    onRowClick(fn, arg) { if (this.suppressClick) return; fn(arg); },
+    switchRepo(r) { if (!this.isActive(r)) openRepo(r.path); },
+    async addRepo(group) {
+      const dir = await pickFolder(group ? `选择要添加到「${group.name}」的仓库文件夹` : "选择 Git 仓库文件夹");
+      if (dir) await addRepoPaths([dir], group ? group.id : null);
+    },
+    onExternalDrag(p) {
+      if (p.type === "leave") { this.dragOver = false; return; }
+      const el = this.$refs.root;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const x = p.position.x / dpr;
+      const y = p.position.y / dpr;
+      const inside = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      if (p.type === "drop") {
+        this.dragOver = false;
+        if (inside && p.paths && p.paths.length) addRepoPaths(p.paths);
+      } else {
+        this.dragOver = inside;
+      }
+    },
+
+    /* 重命名 / 新建分组 */
+    isEditing(kind, id) { return !!this.editing && this.editing.kind === kind && this.editing.id === id; },
+    beginEdit(kind, id, value) {
+      this.editing = { kind, id, value };
+      this.$nextTick(() => {
+        const el = this.$refs.root && this.$refs.root.querySelector(".inline-rename");
+        if (el) { el.focus(); el.select(); }
+      });
+    },
+    commitEdit() {
+      const e = this.editing;
+      if (!e) return;
+      this.editing = null;
+      const v = e.value.trim();
+      if (e.kind === "g") { if (v) renameGroup(e.id, v); }
+      else renameRepo(e.id, v);
+    },
+    cancelEdit() { this.editing = null; },
+    newGroup(parentGroup) {
+      const parentId = parentGroup ? parentGroup.id : null;
+      const g = addGroup("新分组", parentId);
+      this.beginEdit("g", g.id, g.name);
+    },
+    toggle(id) { toggleGroup(id); },
+    startRenameGroup(g) { this.beginEdit("g", g.id, g.name); },
+    startRenameRepo(r) { this.beginEdit("r", r.path, this.store.aliases[r.path] || r.name); },
+
+    openAddMenu(e) {
+      if (this.menu && this.menu.kind === "add") { this.menu = null; return; }
+      const r = e.currentTarget.getBoundingClientRect();
+      const w = 176;
+      this.menu = {
+        kind: "add",
+        x: Math.max(6, Math.min(r.left, window.innerWidth - w - 8)),
+        y: r.bottom + 4,
+        target: null,
+        showColors: false,
+        items: [
+          { label: "从 URL 克隆…", act: () => this.$emit("open-clone") },
+          { label: "添加仓库", act: () => this.addRepo() },
+          { label: "新建分组", act: () => this.newGroup() },
+        ],
+      };
+    },
+    /* 树内拖拽：用指针事件，避开 Tauri 原生拖放拦截 */
+    rowClasses(row) {
+      const dt = this.dropTarget && this.dropTarget.key === row.key ? this.dropTarget : null;
+      const di = this.dragItem;
+      const isDragged = !!di && (row.kind === "group" ? di.kind === "group" && di.id === row.id : di.kind === "repo" && di.path === row.r.path);
+      return {
+        active: row.kind === "repo" && this.isActive(row.r),
+        dragging: isDragged,
+        "drop-inside": !!dt && dt.pos === "inside",
+        "drop-before": !!dt && dt.pos === "before",
+        "drop-after": !!dt && dt.pos === "after",
+      };
+    },
+    colorStyle(key) {
+      const c = this.store.colors[key];
+      return c ? { color: c } : null;
+    },
+    onRowPointerDown(e, item) {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest("input")) return;
+      this.pendingDrag = { item, x: e.clientX, y: e.clientY };
+    },
+    onPointerMove(e) {
+      if (this.dragItem) {
+        e.preventDefault();
+        this.updatePointerDrop(e.clientX, e.clientY);
+        return;
+      }
+      const p = this.pendingDrag;
+      if (!p) return;
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < 5) return;
+      this.pendingDrag = null;
+      this.editing = null;
+      this.menu = null;
+      const sel = window.getSelection && window.getSelection();
+      if (sel) sel.removeAllRanges();
+      this.dragItem = p.item;
+      this.updatePointerDrop(e.clientX, e.clientY);
+    },
+    updatePointerDrop(x, y) {
+      this.dropTarget = this.hitDropTarget(x, y);
+    },
+    hitDropTarget(x, y) {
+      const tree = this.$refs.tree;
+      if (!tree) return null;
+      const tr = tree.getBoundingClientRect();
+      if (x < tr.left || x > tr.right || y < tr.top || y > tr.bottom) return null;
+      const els = Array.from(tree.querySelectorAll("[data-row-key]"));
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (y < r.top || y > r.bottom) continue;
+        const key = el.getAttribute("data-row-key");
+        const row = this.treeRows.find((rw) => rw.key === key);
+        if (!row) return null;
+        const pos = this.dropPosForRow(row, y - r.top, r.height);
+        return this.validDrop(row, pos) ? { key, pos } : null;
+      }
+      const lastBottom = els.length ? els[els.length - 1].getBoundingClientRect().bottom : tr.top;
+      if (y >= lastBottom) return { key: "__root_end__", pos: "end" };
+      return null;
+    },
+    dropPosForRow(row, y, height) {
+      if (row.kind === "group") {
+        if (y < height * 0.28) return "before";
+        if (y > height * 0.72) return "after";
+        return "inside";
+      }
+      return y < height / 2 ? "before" : "after";
+    },
+    groupInside(groupId, ancestorId) {
+      let cur = groupId;
+      const seen = new Set();
+      while (cur && !seen.has(cur)) {
+        if (cur === ancestorId) return true;
+        seen.add(cur);
+        const g = this.store.groups.find((x) => x.id === cur);
+        cur = g ? g.parentId : null;
+      }
+      return false;
+    },
+    dropParentOf(row) {
+      return row.kind === "group" ? (row.g.parentId || null) : (this.store.membership[row.r.path] || null);
+    },
+    validDrop(row, pos) {
+      const item = this.dragItem;
+      if (!item) return false;
+      if (item.kind === "group") {
+        if (row.kind === "group" && pos === "inside") {
+          if (row.id === item.id || this.groupInside(row.id, item.id)) return false;
+        } else {
+          const parent = this.dropParentOf(row);
+          if (parent && this.groupInside(parent, item.id)) return false;
+        }
+      }
+      return true;
+    },
+    onPointerUp() {
+      this.pendingDrag = null;
+      const item = this.dragItem;
+      const dt = this.dropTarget;
+      this.dragItem = null;
+      this.dropTarget = null;
+      if (!item) return;
+      this.suppressClick = true;
+      setTimeout(() => { this.suppressClick = false; }, 0);
+      if (!dt) return;
+      if (dt.pos === "end") {
+        if (item.kind === "repo") moveRepo(item.path, null, null);
+        else moveGroup(item.id, null, null);
+        return;
+      }
+      const row = this.treeRows.find((rw) => rw.key === dt.key);
+      if (row) this.applyDrop(item, row, dt.pos);
+    },
+    onPointerCancel() {
+      this.pendingDrag = null;
+      this.dragItem = null;
+      this.dropTarget = null;
+    },
+    onCaptureClick(e) {
+      if (!this.suppressClick) return;
+      this.suppressClick = false;
+      e.stopPropagation();
+      e.preventDefault();
+    },
+    applyDrop(item, row, pos) {
+      if (pos === "inside") {
+        setGroupOpen(row.id, true);
+        if (item.kind === "repo") moveRepo(item.path, row.id, null);
+        else moveGroup(item.id, row.id, null);
+        return;
+      }
+      const parent = this.dropParentOf(row);
+      const list = treeTokens(parent);
+      const idx = list.indexOf(row.key);
+      const before = pos === "before" ? row.key : (idx >= 0 ? list[idx + 1] || null : null);
+      if (item.kind === "repo") moveRepo(item.path, parent, before);
+      else moveGroup(item.id, parent, before);
+    },
+
+    /* 右键菜单 */
+    onGlobalMouseDown(e) {
+      if (!this.menu) return;
+      const t = e.target;
+      if (t && t.closest && (t.closest(".ctx-menu") || t.closest(".add-drop"))) return;
+      this.menu = null;
+    },
+    onGlobalKey(e) {
+      if (e.key === "Escape") {
+        this.menu = null;
+        if (this.editing) this.cancelEdit();
+      }
+    },
+    openMenu(e, target) {
+      this.editing = null;
+      const items = [];
+      const colorsItem = { colors: true };
+      if (target.kind === "repo") {
+        items.push({ label: "新建分组", act: () => { const g = addGroup("新分组", this.store.membership[target.r.path] || null); this.beginEdit("g", g.id, g.name); } });
+        items.push({ label: "添加仓库", act: () => this.addRepo() });
+        items.push({ sep: true });
+        items.push({ label: this.finderLabel, act: () => openIn("folder", target.r.path) });
+        items.push({ label: "在 VS Code 中打开", act: () => openIn("vscode", target.r.path) });
+        items.push({ label: "在终端中打开", act: () => openIn("terminal", target.r.path) });
+        items.push({ label: "远端登录…", act: () => { if (this.isActive(target.r)) promptRemoteLogin(); else openRepo(target.r.path).then(() => promptRemoteLogin()); } });
+        items.push({ sep: true });
+        items.push({ label: "重命名", act: () => this.startRenameRepo(target.r) });
+        items.push({ label: "设置字体颜色", keep: true, act: () => { this.menu.showColors = true; } });
+        items.push(colorsItem);
+        items.push({ sep: true });
+        items.push({ label: "删除", danger: true, act: () => this.removeRepo(target.r) });
+      } else if (target.kind === "group") {
+        items.push({ label: "新建子分组", act: () => this.newGroup(target.g) });
+        items.push({ label: "添加仓库到此分组", act: () => this.addRepo(target.g) });
+        items.push({ sep: true });
+        items.push({ label: "重命名", act: () => this.startRenameGroup(target.g) });
+        items.push({ label: "设置字体颜色", keep: true, act: () => { this.menu.showColors = true; } });
+        items.push(colorsItem);
+        items.push({ sep: true });
+        items.push({ label: "删除分组", danger: true, act: () => this.removeGroup(target.g) });
+      } else {
+        items.push({ label: "新建分组", act: () => this.newGroup() });
+        items.push({ label: "添加仓库", act: () => this.addRepo() });
+      }
+      const w = 200, h = items.length * 30 + 20;
+      const x = Math.max(6, Math.min(e.clientX, window.innerWidth - w - 8));
+      const y = Math.max(6, Math.min(e.clientY, window.innerHeight - h - 8));
+      this.menu = { x, y, items, target, showColors: false };
+    },
+    runMenu(it) {
+      if (!it || it.sep) return;
+      if (it.act) it.act();
+      if (!it.keep) this.menu = null;
+    },
+    applyColor(color) {
+      const t = this.menu && this.menu.target;
+      if (t) {
+        const key = t.kind === "repo" ? "r:" + t.r.path : t.kind === "group" ? "g:" + t.g.id : null;
+        if (key) setItemColor(key, color);
+      }
+      this.menu = null;
+    },
+    removeRepo(r) {
+      const name = this.store.aliases[r.path] || r.name;
+      if (!window.confirm(`从列表移除「${name}」？\n仅移出列表，不会删除磁盘上的仓库文件。`)) return;
+      if (this.isActive(r) && this.store.repo.path === r.path) {
+        this.toast("当前打开的仓库已移出列表");
+      }
+      forgetRepo(r.path);
+    },
+    removeGroup(g) {
+      const empty = this.countRepos(g.id) === 0 && !this.store.groups.some((x) => x.parentId === g.id);
+      if (!empty && !window.confirm(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`)) return;
+      deleteGroup(g.id);
+    },
+    demo(action) { this.toast(action); },
+  },
+};
+</script>

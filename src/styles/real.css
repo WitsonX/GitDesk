@@ -1,0 +1,11 @@
+/* 空状态 / 浮层 / 合并提示 */
+.empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-3); padding: 24px; text-align: center; }
+.empty-state .big { font-size: 32px; opacity: .5; }
+.empty-state .hint { font-size: 12px; }
+.empty-actions { display: flex; gap: 10px; margin-top: 6px; }
+
+.overlay { position: fixed; inset: 0; background: rgba(20,22,28,.42); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; z-index: 100; }
+.overlay .modal, .overlay .settings { box-shadow: 0 18px 60px rgba(0,0,0,.32); max-height: 86vh; }
+
+.merge-bar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--amber-soft); border-bottom: 1px solid #ecd9a8; color: #8a6410; font-size: 12.5px; flex-shrink: 0; }
+.merge-bar .grow { flex: 1; }

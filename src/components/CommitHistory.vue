@@ -1,0 +1,74 @@
+<template>
+  <div class="history">
+    <div class="pane-head">
+      <span class="tab active">历史</span>
+      <span class="meta">{{ store.repo ? store.repo.branch : "" }} · 共 {{ store.commits.length }} 次提交</span>
+    </div>
+    <div class="history-body" v-if="store.repo">
+      <div class="graph-col" :style="{ width: svgWidth + 'px' }">
+        <svg :width="svgWidth" :height="(graph.commits.length + 1) * rowH" :viewBox="'0 0 ' + svgWidth + ' ' + (graph.commits.length + 1) * rowH">
+          <path v-if="graph.commits.length" :d="uncommittedEdge" fill="none" stroke="#9aa1ad" stroke-width="2" />
+          <circle :cx="laneX(0)" :cy="rowH / 2" r="5" fill="var(--panel)" stroke="#9aa1ad" stroke-width="2" />
+          <path v-for="(e, i) in graph.edges" :key="'e' + i" :d="edgePath(e)" fill="none" :stroke="e.color" stroke-width="2" />
+          <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="(c.row + 1) * rowH + rowH / 2" :r="c.row === 0 ? 5 : 4" :fill="laneColor(c.lane)" :stroke="c.row === 0 ? '#fff' : 'none'" :stroke-width="c.row === 0 ? 2 : 0" />
+        </svg>
+      </div>
+      <div class="commits">
+        <div class="crow uncommitted" :class="{ selected: !store.selectedCommit }" @click="clearCommit">
+          <span class="cmsg">未提交的更改<span class="badge amber" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span></span>
+        </div>
+        <div class="crow" v-for="c in graph.commits" :key="c.hash" :class="{ selected: c.hash === store.selectedCommit }" @click="selectCommit(c.hash)">
+          <span class="cmsg">
+            {{ c.subject }}
+            <span v-for="b in badges(c)" :key="b.text" class="badge" :class="b.type">{{ b.text }}</span>
+          </span>
+          <span class="cauthor">{{ c.author }}</span>
+          <span class="cdate">{{ c.date }}</span>
+          <span class="chash">{{ c.short }}</span>
+        </div>
+        <div class="empty" v-if="!graph.commits.length">暂无提交记录</div>
+      </div>
+    </div>
+    <div class="empty" v-else>暂无提交记录</div>
+  </div>
+</template>
+
+<script>
+import { store, selectCommit, clearCommit } from "../store.js";
+import { layoutGraph, laneColor, refBadges } from "../gitutil.js";
+
+const ROW_H = 28;
+
+export default {
+  name: "CommitHistory",
+  data() {
+    return { store, rowH: ROW_H };
+  },
+  computed: {
+    graph() { return layoutGraph(this.store.commits); },
+    svgWidth() { return Math.max(74, this.graph.maxLane * 18 + 40); },
+    uncommittedEdge() {
+      if (!this.graph.commits.length) return "";
+      const head = this.graph.commits[0];
+      const x1 = this.laneX(0), y1 = ROW_H / 2, x2 = this.laneX(head.lane), y2 = ROW_H * 1.5;
+      if (x1 === x2) return `M ${x1} ${y1} L ${x2} ${y2}`;
+      const my = (y1 + y2) / 2;
+      return `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
+    },
+  },
+  methods: {
+    selectCommit,
+    clearCommit,
+    laneColor,
+    laneX(lane) { return 20 + lane * 18; },
+    badges(c) { return refBadges(c.refs); },
+    edgePath(e) {
+      const x1 = this.laneX(e.fromLane), y1 = (e.fromRow + 1) * ROW_H + ROW_H / 2;
+      const x2 = this.laneX(e.toLane), y2 = (e.toRow + 1) * ROW_H + ROW_H / 2;
+      if (x1 === x2) return `M ${x1} ${y1} L ${x2} ${y2}`;
+      const my = (y1 + y2) / 2;
+      return `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
+    },
+  },
+};
+</script>
