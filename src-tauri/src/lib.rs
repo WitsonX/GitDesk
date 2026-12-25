@@ -135,6 +135,7 @@ pub fn run() {
             git::abort_merge,
             git::clone_repo,
             git::check_repo,
+            git::repo_badges,
             git::init_repo,
             git::remote_info,
             git::save_credential,

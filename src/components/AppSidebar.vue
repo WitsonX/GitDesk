@@ -1,5 +1,5 @@
 <template>
-  <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" @scroll="menu = null">
+  <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" @scroll="menu = null; tip = null">
     <div class="side-title">仓库
       <span class="title-actions">
         <span class="add add-drop" title="克隆 / 添加仓库 / 新建分组" @click="openAddMenu($event)">
@@ -30,13 +30,17 @@
              :data-row-key="row.key"
              @pointerdown="onRowPointerDown($event, { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
              @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r })">
-          <span class="dot" :class="{ dirty: isActive(row.r) && store.repo.changes > 0 }"></span>
           <div class="rmeta">
             <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                    @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
             <div v-else class="rname" :style="colorStyle(row.key)">{{ row.name }}</div>
-            <div class="rbranch">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}<template v-if="isActive(row.r) && store.repo.changes"> · {{ store.repo.changes }} 个变更</template></div>
+            <div class="rbranch">
+              <span class="rbtxt">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}</span>
+              <span v-if="aheadFor(row.r)" class="cnt up" @mouseenter="showTip($event, '待推送：本地领先远端')" @mouseleave="tip = null">{{ aheadFor(row.r) }}↑</span>
+              <span v-if="behindFor(row.r)" class="cnt down" @mouseenter="showTip($event, '待拉取：远端领先本地（基于上次抓取）')" @mouseleave="tip = null">{{ behindFor(row.r) }}↓</span>
+            </div>
           </div>
+          <span v-if="changesFor(row.r)" class="chg-badge" @mouseenter="showTip($event, '待提交：未提交的更改')" @mouseleave="tip = null">{{ changesFor(row.r) }}</span>
         </div>
       </template>
       <div v-if="!treeRows.length" class="rempty">点 ＋ 添加仓库，或把文件夹拖到这里</div>
@@ -72,6 +76,7 @@
       </template>
     </div>
 
+    <div v-if="tip" class="tip-bubble" :class="{ below: !tip.above }" :style="{ left: tip.x + 'px', top: tip.y + 'px' }">{{ tip.text }}</div>
     <div v-if="menu" class="ctx-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <template v-for="(it, i) in menu.items" :key="i">
         <div v-if="it.sep" class="ctx-sep"></div>
@@ -112,6 +117,7 @@ export default {
       dropTarget: null,
       suppressClick: false,
       menu: null,
+      tip: null,
       palette: PALETTE,
     };
   },
@@ -250,6 +256,28 @@ export default {
       const c = this.store.colors[key];
       return c ? { color: c } : null;
     },
+    changesFor(r) {
+      const b = this.store.badges[r.path];
+      if (b) return b.changes || 0;
+      return this.isActive(r) ? (this.store.repo.changes || 0) : 0;
+    },
+    aheadFor(r) {
+      const b = this.store.badges[r.path];
+      if (b) return b.ahead || 0;
+      return this.isActive(r) ? (this.store.repo.ahead || 0) : 0;
+    },
+    behindFor(r) {
+      const b = this.store.badges[r.path];
+      if (b) return b.behind || 0;
+      return this.isActive(r) ? (this.store.repo.behind || 0) : 0;
+    },
+    showTip(e, text) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const w = text.length * 11.5 + 18;
+      const x = Math.max(6, Math.min(rect.left, window.innerWidth - w - 8));
+      const above = rect.top > 42;
+      this.tip = { text, x, y: above ? rect.top - 6 : rect.bottom + 6, above };
+    },
     onRowPointerDown(e, item) {
       if (e.button !== 0) return;
       if (e.target && e.target.closest && e.target.closest("input")) return;
@@ -267,6 +295,7 @@ export default {
       this.pendingDrag = null;
       this.editing = null;
       this.menu = null;
+      this.tip = null;
       const sel = window.getSelection && window.getSelection();
       if (sel) sel.removeAllRanges();
       this.dragItem = p.item;

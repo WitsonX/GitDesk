@@ -479,6 +479,48 @@ pub async fn clone_repo(url: String, dest: String) -> Result<RepoSummary, String
         .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
+#[derive(Serialize)]
+pub struct RepoBadges {
+    pub path: String,
+    pub changes: u32,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+fn parse_badges(out: &str) -> (u32, u32, u32) {
+    let mut changes = 0;
+    let mut ahead = 0;
+    let mut behind = 0;
+    for line in out.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for tok in rest.split_whitespace() {
+                if let Some(n) = tok.strip_prefix('+') { ahead = n.parse().unwrap_or(0); }
+                if let Some(n) = tok.strip_prefix('-') { behind = n.parse().unwrap_or(0); }
+            }
+        } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") || line.starts_with("? ") {
+            changes += 1;
+        }
+    }
+    (changes, ahead, behind)
+}
+
+#[tauri::command]
+pub async fn repo_badges(paths: Vec<String>) -> Result<Vec<RepoBadges>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = Vec::new();
+        for p in paths {
+            let repo = PathBuf::from(&p);
+            if !repo.is_dir() { continue; }
+            let Ok(out) = run_git(Some(&repo), &["status", "--porcelain=v2", "--branch"]) else { continue; };
+            let (changes, ahead, behind) = parse_badges(&out);
+            list.push(RepoBadges { path: p, changes, ahead, behind });
+        }
+        Ok(list)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
 #[tauri::command]
 pub fn check_repo(path: String, _state: tauri::State<AppState>) -> Result<bool, String> {
     let p = PathBuf::from(&path);
@@ -597,6 +639,14 @@ mod tests {
         let exists = friendly_net_error("fatal: destination path '/x' already exists and is not an empty directory.");
         assert!(exists.contains("目标路径"), "实际：{exists}");
         assert_eq!(friendly_net_error("fatal: something else"), "fatal: something else");
+    }
+
+    #[test]
+    fn badges_parse_porcelain_v2() {
+        let out = "# branch.oid abc\n# branch.head main\n# branch.ab +2 -3\n1 .M N... 100644 100644 100644 a b file.txt\n2 R. N... 100644 100644 100644 a b R100 new.txt\told.txt\n? untracked.txt\n! ignored.txt\n";
+        assert_eq!(parse_badges(out), (3, 2, 3));
+        assert_eq!(parse_badges("# branch.head main\n"), (0, 0, 0));
+        assert_eq!(parse_badges(""), (0, 0, 0));
     }
 
     #[test]

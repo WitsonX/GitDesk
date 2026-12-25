@@ -31,7 +31,34 @@ export const store = reactive({
   commitTrigger: 0,
   pendingInit: null,
   authPrompt: null,
+  badges: {},
 });
+
+let badgeTimer = null;
+let badgeBusy = false;
+let badgeAgain = false;
+
+export function scheduleBadges() {
+  clearTimeout(badgeTimer);
+  badgeTimer = setTimeout(() => { refreshBadges(); }, 150);
+}
+
+export async function refreshBadges() {
+  const paths = store.repos.map((r) => r.path);
+  if (!paths.length) { store.badges = {}; return; }
+  if (badgeBusy) { badgeAgain = true; return; }
+  badgeBusy = true;
+  try {
+    const list = await invoke("repo_badges", { paths });
+    const map = {};
+    for (const b of list) map[b.path] = b;
+    store.badges = map;
+  } catch { /* 徽标读取失败不影响主界面 */ }
+  finally {
+    badgeBusy = false;
+    if (badgeAgain) { badgeAgain = false; refreshBadges(); }
+  }
+}
 
 export const stagedFiles = () => splitStatus(store.entries).staged;
 export const unstagedFiles = () => splitStatus(store.entries).unstaged;
@@ -74,6 +101,7 @@ export async function openIn(kind, path) {
 
 export async function refreshSummary() {
   try { store.repo = await invoke("current_repo"); } catch (e) { fail(e); }
+  scheduleBadges();
 }
 
 export async function refreshStatus() {
@@ -381,4 +409,5 @@ export function forgetRepo(path) {
   delete store.colors[rToken(path)];
   store.repos = recentRepos();
   persistGroups();
+  scheduleBadges();
 }

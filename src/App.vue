@@ -12,7 +12,7 @@
 </template>
 
 <script>
-import { store, openRepo, closeAuthPrompt } from "./store.js";
+import { store, openRepo, closeAuthPrompt, scheduleBadges } from "./store.js";
 import { rememberRepo, recentRepos } from "./recent.js";
 import MainWindow from "./screens/MainWindow.vue";
 import CloneDialog from "./screens/CloneDialog.vue";
@@ -38,11 +38,12 @@ export default {
       if (msg) { this.toast(msg); this.store.error = ""; }
     },
     "store.repo"(repo) {
-      if (repo) { rememberRepo(repo); this.store.repos = recentRepos(); }
+      if (repo) { rememberRepo(repo); this.store.repos = recentRepos(); scheduleBadges(); }
     },
   },
   mounted() {
     this.autoOpen();
+    scheduleBadges();
   },
   methods: {
     closeAuthPrompt,
