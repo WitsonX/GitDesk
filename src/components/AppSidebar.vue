@@ -2,9 +2,8 @@
   <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" @scroll="menu = null; tip = null">
     <div class="side-title">仓库
       <span class="title-actions">
-        <span class="add add-drop" title="克隆 / 添加仓库 / 新建分组" @click="openAddMenu($event)">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          <svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
+        <span class="add add-drop" title="操作" @click="openAddMenu($event)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
         </span>
       </span>
     </div>
@@ -26,21 +25,22 @@
           <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
           <span class="gcount">{{ row.count }}</span>
         </div>
-        <div v-else class="repo" :class="rowClasses(row)" :style="{ paddingLeft: (row.depth * 14 + 8) + 'px' }"
+        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch, 'has-icon': store.display.icon }]" :style="{ paddingLeft: (row.depth * 14 + 10) + 'px' }"
              :data-row-key="row.key"
              @pointerdown="onRowPointerDown($event, { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
              @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r })">
-          <div class="rmeta">
-            <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
-                   @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
-            <div v-else class="rname" :style="colorStyle(row.key)">{{ row.name }}</div>
-            <div class="rbranch">
-              <span class="rbtxt">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}</span>
-              <span v-if="aheadFor(row.r)" class="cnt up" @mouseenter="showTip($event, '待推送：本地领先远端')" @mouseleave="tip = null">{{ aheadFor(row.r) }}↑</span>
-              <span v-if="behindFor(row.r)" class="cnt down" @mouseenter="showTip($event, '待拉取：远端领先本地（基于上次抓取）')" @mouseleave="tip = null">{{ behindFor(row.r) }}↓</span>
-            </div>
-          </div>
-          <span v-if="changesFor(row.r)" class="chg-badge" @mouseenter="showTip($event, '待提交：未提交的更改')" @mouseleave="tip = null">{{ changesFor(row.r) }}</span>
+          <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+                 @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
+          <template v-else>
+            <svg v-if="store.display.icon" class="repo-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
+            <span class="rname" :style="colorStyle(row.key)">{{ row.name }}</span>
+            <span v-if="store.display.branch" class="rbtxt">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}</span>
+            <span class="rnum" v-if="hasNum(row.r)">
+              <span v-if="store.display.ahead && aheadFor(row.r)" class="cnt up" @mouseenter="showTip($event, '待推送：本地领先远端')" @mouseleave="tip = null">{{ aheadFor(row.r) }}↑</span>
+              <span v-if="store.display.behind && behindFor(row.r)" class="cnt down" @mouseenter="showTip($event, '待拉取：远端领先本地（基于上次抓取）')" @mouseleave="tip = null">{{ behindFor(row.r) }}↓</span>
+              <span v-if="store.display.changes && changesFor(row.r)" class="chg-badge" @mouseenter="showTip($event, '待提交：未提交的更改')" @mouseleave="tip = null">{{ changesFor(row.r) }}</span>
+            </span>
+          </template>
         </div>
       </template>
       <div v-if="!treeRows.length" class="rempty">点 ＋ 添加仓库，或把文件夹拖到这里</div>
@@ -89,14 +89,29 @@
             <div class="ctx-item" @click="applyColor(null)">恢复默认颜色</div>
           </div>
         </template>
-        <div v-else class="ctx-item" :class="{ danger: it.danger }" @click="runMenu(it)">{{ it.label }}</div>
+        <div v-else-if="it.header" class="ctx-head">{{ it.header }}</div>
+        <div v-else class="ctx-item" :class="{ danger: it.danger, sub: !!it.sub, open: it.sub && menu.subOpen === it.sub }"
+             @click="runMenu(it)" @mouseenter="menu.subOpen = it.sub || null">{{ it.label }}<span v-if="it.sub" class="sub-caret">▸</span>
+          <div v-if="it.sub && menu.subOpen === it.sub" class="ctx-submenu" @click.stop>
+            <div v-for="opt in displayOptions" :key="opt.key" class="ctx-check" @click="toggleDisplay(opt.key)">
+              <span class="box" :class="{ on: store.display[opt.key] }">✓</span><span class="lbl">{{ opt.label }}</span>
+              <span class="ctx-demo">
+                <svg v-if="opt.key === 'icon'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
+                <span v-else-if="opt.key === 'branch'" class="d-branch">main</span>
+                <span v-else-if="opt.key === 'changes'" class="chg-badge">3</span>
+                <span v-else-if="opt.key === 'ahead'" class="cnt up">2↑</span>
+                <span v-else-if="opt.key === 'behind'" class="cnt down">1↓</span>
+              </span>
+            </div>
+          </div>
+        </div>
       </template>
     </div>
   </div>
 </template>
 
 <script>
-import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin } from "../store.js";
+import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay } from "../store.js";
 import { pickFolder } from "../dialog.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -119,6 +134,13 @@ export default {
       menu: null,
       tip: null,
       palette: PALETTE,
+      displayOptions: [
+        { key: "icon", label: "显示图标" },
+        { key: "branch", label: "分支名称" },
+        { key: "changes", label: "待提交数" },
+        { key: "ahead", label: "待推送数" },
+        { key: "behind", label: "待拉取数" },
+      ],
     };
   },
   async mounted() {
@@ -222,6 +244,7 @@ export default {
     startRenameGroup(g) { this.beginEdit("g", g.id, g.name); },
     startRenameRepo(r) { this.beginEdit("r", r.path, this.store.aliases[r.path] || r.name); },
 
+    toggleDisplay,
     openAddMenu(e) {
       if (this.menu && this.menu.kind === "add") { this.menu = null; return; }
       const r = e.currentTarget.getBoundingClientRect();
@@ -232,10 +255,14 @@ export default {
         y: r.bottom + 4,
         target: null,
         showColors: false,
+        subOpen: null,
         items: [
+          { header: "操作" },
           { label: "从 URL 克隆…", act: () => this.$emit("open-clone") },
           { label: "添加仓库", act: () => this.addRepo() },
           { label: "新建分组", act: () => this.newGroup() },
+          { sep: true },
+          { label: "显示", sub: "display" },
         ],
       };
     },
@@ -255,6 +282,10 @@ export default {
     colorStyle(key) {
       const c = this.store.colors[key];
       return c ? { color: c } : null;
+    },    hasNum(r) {
+      return (this.store.display.changes && this.changesFor(r)) ||
+        (this.store.display.ahead && this.aheadFor(r)) ||
+        (this.store.display.behind && this.behindFor(r));
     },
     changesFor(r) {
       const b = this.store.badges[r.path];
@@ -452,7 +483,7 @@ export default {
       this.menu = { x, y, items, target, showColors: false };
     },
     runMenu(it) {
-      if (!it || it.sep) return;
+      if (!it || it.sep || it.header || it.sub) return;
       if (it.act) it.act();
       if (!it.keep) this.menu = null;
     },

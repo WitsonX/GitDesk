@@ -6,6 +6,16 @@ import { loadGroups, saveGroups, newId } from "./repogroups.js";
 
 const groupState = loadGroups();
 
+const DISPLAY_DEFAULTS = { icon: true, branch: true, changes: true, ahead: true, behind: true };
+function readDisplay() {
+  try {
+    const v = JSON.parse(localStorage.getItem("gitdesk.display")) || {};
+    const out = {};
+    for (const k of Object.keys(DISPLAY_DEFAULTS)) out[k] = v[k] === undefined ? DISPLAY_DEFAULTS[k] : !!v[k];
+    return out;
+  } catch { return { ...DISPLAY_DEFAULTS }; }
+}
+
 export const store = reactive({
   repo: null,
   repos: recentRepos(),
@@ -32,7 +42,14 @@ export const store = reactive({
   pendingInit: null,
   authPrompt: null,
   badges: {},
+  display: readDisplay(),
 });
+
+export function toggleDisplay(key) {
+  if (!(key in DISPLAY_DEFAULTS)) return;
+  store.display[key] = !store.display[key];
+  localStorage.setItem("gitdesk.display", JSON.stringify(store.display));
+}
 
 let badgeTimer = null;
 let badgeBusy = false;
