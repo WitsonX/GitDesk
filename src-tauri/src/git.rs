@@ -206,7 +206,7 @@ fn is_empty_repo_error(s: &str) -> bool {
 
 fn read_log(repo: &Path, limit: u32) -> Result<Vec<CommitInfo>, String> {
     let n = limit.to_string();
-    let fmt = "%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%P%x1f%D";
+    let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
     let out = match run_git(Some(repo), &["log", "-n", &n, &format!("--pretty=format:{fmt}")]) {
         Ok(out) => out,
         Err(e) if is_empty_repo_error(&e) => return Ok(Vec::new()),
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn log_parses_fields() {
         let dir = temp_repo("log");
-        let fmt = "%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%P%x1f%D";
+        let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
         let out = run_git(Some(&dir), &["log", "-n", "5", &format!("--pretty=format:{fmt}")]).unwrap();
         let line = out.lines().next().unwrap();
         let f: Vec<&str> = line.split('\u{1f}').collect();

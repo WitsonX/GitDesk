@@ -1,3 +1,27 @@
+export function relativeDate(raw) {
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || ts <= 0) return raw || "";
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (sec < 60) return "刚刚";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min + " 分钟前";
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return hour + " 小时前";
+  const day = Math.floor(hour / 24);
+  if (day < 7) return day + " 天前";
+  if (day < 30) return Math.floor(day / 7) + " 周前";
+  if (day < 365) return Math.floor(day / 30) + " 个月前";
+  return Math.floor(day / 365) + " 年前";
+}
+
+export function formatDateTime(raw) {
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || ts <= 0) return raw || "";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 export function splitStatus(entries) {
   const staged = [];
   const unstaged = [];

@@ -15,16 +15,16 @@
       </div>
       <div class="commits">
         <div class="crow uncommitted" :class="{ selected: !store.selectedCommit }" @click="clearCommit">
-          <span class="cmsg">未提交的更改<span class="badge amber" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span></span>
+          <span class="cmsg">未提交的更改<span class="badge amber" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span><span v-else class="badge none">无变更</span></span>
         </div>
         <div class="crow" v-for="c in graph.commits" :key="c.hash" :class="{ selected: c.hash === store.selectedCommit }" @click="selectCommit(c.hash)">
           <span class="cmsg">
-            {{ c.subject }}
             <span v-for="b in badges(c)" :key="b.text" class="badge" :class="b.type">{{ b.text }}</span>
+            <span class="subj">{{ c.subject }}</span>
           </span>
           <span class="cauthor">{{ c.author }}</span>
-          <span class="cdate">{{ c.date }}</span>
-          <span class="chash">{{ c.short }}</span>
+          <span class="cdate">{{ relDate(c.date) }}</span>
+          <span class="chash" @click.stop="copyHash(c.hash)">{{ c.short }}</span>
         </div>
         <div class="empty" v-if="!graph.commits.length">暂无提交记录</div>
       </div>
@@ -35,12 +35,14 @@
 
 <script>
 import { store, selectCommit, clearCommit } from "../store.js";
-import { layoutGraph, laneColor, refBadges } from "../gitutil.js";
+import { layoutGraph, laneColor, refBadges, relativeDate } from "../gitutil.js";
+import { copyText } from "../clipboard.js";
 
 const ROW_H = 28;
 
 export default {
   name: "CommitHistory",
+  inject: ["toast"],
   data() {
     return { store, rowH: ROW_H };
   },
@@ -61,7 +63,22 @@ export default {
     clearCommit,
     laneColor,
     laneX(lane) { return 20 + lane * 18; },
-    badges(c) { return refBadges(c.refs); },
+    relDate(raw) { return relativeDate(raw); },
+    async copyHash(hash) {
+      try {
+        await copyText(hash);
+        this.toast("已复制 " + hash.slice(0, 7));
+      } catch (e) { this.toast("复制失败"); }
+    },
+    badges(c) {
+      const list = refBadges(c.refs);
+      const parts = (c.refs || "").split(",").map((s) => s.trim());
+      const isHead = parts.some((s) => s === "HEAD" || s.startsWith("HEAD -> "));
+      if (store.repo && store.repo.ahead > 0 && isHead) {
+        list.push({ type: "ahead", text: "超前" + store.repo.ahead + "个版本" });
+      }
+      return list;
+    },
     edgePath(e) {
       const x1 = this.laneX(e.fromLane), y1 = (e.fromRow + 1) * ROW_H + ROW_H / 2;
       const x2 = this.laneX(e.toLane), y2 = (e.toRow + 1) * ROW_H + ROW_H / 2;

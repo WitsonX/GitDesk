@@ -15,9 +15,8 @@
              @pointerdown="onRowPointerDown($event, { kind: 'group', id: row.id })" @click="onRowClick(toggle, row.id)"
              @contextmenu.prevent.stop="openMenu($event, { kind: 'group', g: row.g })">
           <span class="tw">
-            <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
-              <path v-if="row.open" d="M1 2.5h8L5 8.2z" />
-              <path v-else d="M2.8 1l5.4 4-5.4 4z" />
+            <svg class="chev" :class="{ open: row.open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 6l6 6-6 6" />
             </svg>
           </span>
           <input v-if="isEditing('g', row.id)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
