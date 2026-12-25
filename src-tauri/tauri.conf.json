@@ -3,6 +3,7 @@
   "productName": "GitDesk",
   "version": "0.1.0",
   "identifier": "com.witson.gitdesk",
+  "mainBinaryName": "GitDesk",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -17,7 +18,9 @@
         "height": 800,
         "minWidth": 1080,
         "minHeight": 680,
-        "center": true
+        "center": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

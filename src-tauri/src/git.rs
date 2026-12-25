@@ -17,8 +17,22 @@ impl AppState {
     }
 }
 
-fn run_git(repo: Option<&Path>, args: &[&str]) -> Result<String, String> {
+#[cfg(target_os = "windows")]
+fn git_command() -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = Command::new("git");
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(target_os = "windows"))]
+fn git_command() -> Command {
+    Command::new("git")
+}
+
+fn run_git(repo: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let mut cmd = git_command();
     cmd.arg("-c").arg("core.quotepath=false");
     if let Some(p) = repo {
         cmd.arg("-C").arg(p);
@@ -67,7 +81,7 @@ fn friendly_net_error(stderr: &str) -> String {
 }
 
 fn run_git_net(repo: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<String, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = git_command();
     cmd.arg("-c").arg("core.quotepath=false");
     if let Some(p) = repo {
         cmd.arg("-C").arg(p);
@@ -307,6 +321,13 @@ pub fn commit(message: String, amend: bool, state: tauri::State<AppState>) -> Re
     Ok(hash.trim().to_string())
 }
 
+#[tauri::command]
+pub fn head_message(state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    let out = run_git(Some(&repo), &["log", "-1", "--pretty=format:%B"])?;
+    Ok(out.trim_end().to_string())
+}
+
 #[derive(Serialize)]
 pub struct BranchInfo {
     pub name: String,
@@ -424,7 +445,7 @@ pub fn save_credential(protocol: String, host: String, username: String, passwor
 
     let configured = run_git(None, &["config", "--get-all", "credential.helper"]).unwrap_or_default();
     let has_helper = configured.lines().any(|l| !l.trim().is_empty());
-    let mut cmd = Command::new("git");
+    let mut cmd = git_command();
     if !has_helper {
         #[cfg(target_os = "macos")]
         cmd.args(["-c", "credential.helper=osxkeychain"]);
@@ -528,6 +549,82 @@ pub fn check_repo(path: String, _state: tauri::State<AppState>) -> Result<bool, 
     Ok(summarize(&p).is_ok())
 }
 
+#[derive(Serialize)]
+pub struct ScannedRepo {
+    pub path: String,
+    pub rel: String,
+    pub name: String,
+    pub branch: String,
+}
+
+fn scan_repos_into(root: &Path, dir: &Path, out: &mut Vec<ScannedRepo>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return; };
+    let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    dirs.sort();
+    for p in dirs {
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue; };
+        if name.starts_with('.') || name == "node_modules" { continue; }
+        let Ok(md) = std::fs::symlink_metadata(&p) else { continue; };
+        if !md.is_dir() || md.file_type().is_symlink() { continue; }
+        if p.join(".git").exists() {
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let branch = run_git(Some(&p), &["symbolic-ref", "--short", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            out.push(ScannedRepo {
+                path: p.to_string_lossy().into_owned(),
+                rel,
+                name: name.to_string(),
+                branch,
+            });
+        } else {
+            scan_repos_into(root, &p, out);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn scan_repos(root: String) -> Result<Vec<ScannedRepo>, String> {
+    let root_path = PathBuf::from(&root);
+    if !root_path.is_dir() { return Ok(Vec::new()); }
+    let mut out = Vec::new();
+    scan_repos_into(&root_path, &root_path, &mut out);
+    Ok(out)
+}
+
+#[derive(Serialize)]
+pub struct PullResult {
+    pub path: String,
+    pub ok: bool,
+    pub error: String,
+}
+
+fn pull_repo_path(p: &str) -> PullResult {
+    let repo = PathBuf::from(p);
+    if !repo.is_dir() {
+        return PullResult { path: p.to_string(), ok: false, error: "目录不存在".to_string() };
+    }
+    match run_git_net(Some(&repo), &["pull"], NET_TIMEOUT_SECS) {
+        Ok(_) => PullResult { path: p.to_string(), ok: true, error: String::new() },
+        Err(e) => PullResult { path: p.to_string(), ok: false, error: e },
+    }
+}
+
+#[tauri::command]
+pub async fn pull_repos(paths: Vec<String>) -> Result<Vec<PullResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths.iter().map(|p| pull_repo_path(p)).collect()
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))
+}
+
 #[tauri::command]
 pub fn init_repo(path: String, branch: String) -> Result<RepoSummary, String> {
     if path.trim().is_empty() { return Err("目标路径不能为空".to_string()); }
@@ -600,6 +697,53 @@ mod tests {
         assert_eq!(s.branch, "main");
         assert!(s.changes >= 2);
         assert!(!s.merging);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_repos_finds_nested_and_skips_node_modules() {
+        let root = std::env::temp_dir().join(format!("gitdesk-test-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let deep = root.join("a/b/deep-repo");
+        let web = root.join("web");
+        let dep = root.join("node_modules/dep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::create_dir_all(&dep).unwrap();
+        for p in [&deep, &web, &dep] {
+            run_git(Some(p), &["init", "-b", "main"]).unwrap();
+        }
+        let list = scan_repos(root.to_string_lossy().into_owned()).unwrap();
+        let rels: Vec<&str> = list.iter().map(|r| r.rel.as_str()).collect();
+        assert_eq!(rels, vec!["a/b/deep-repo", "web"]);
+        assert!(list.iter().all(|r| !r.name.is_empty()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_repos_stops_at_repo_boundary() {
+        let root = std::env::temp_dir().join(format!("gitdesk-test-scan-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let outer = root.join("outer");
+        let inner = outer.join("sub-repo");
+        std::fs::create_dir_all(&inner).unwrap();
+        for p in [&outer, &inner] {
+            run_git(Some(p), &["init", "-b", "main"]).unwrap();
+        }
+        let list = scan_repos(root.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].rel, "outer");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pull_result_reports_failure_per_repo() {
+        let dir = temp_repo("pull");
+        let r = pull_repo_path(&dir.to_string_lossy());
+        assert!(!r.ok);
+        assert!(!r.error.is_empty());
+        let missing = pull_repo_path("/definitely/not/here-gitdesk");
+        assert!(!missing.ok);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

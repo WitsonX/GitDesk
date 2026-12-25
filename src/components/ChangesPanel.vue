@@ -86,7 +86,7 @@
     <div class="commitbox">
       <textarea v-model="message" placeholder="提交信息（必填）…"></textarea>
       <div class="commitrow">
-        <label><input type="checkbox" v-model="amend" /> 修补上次提交</label>
+        <label><input type="checkbox" v-model="amend" /> 更改上一次提交</label>
         <button class="btn primary" :disabled="store.busy" @click="commit">提交到 {{ store.repo ? store.repo.branch : "" }}</button>
       </div>
     </div>
@@ -113,6 +113,7 @@
 
 <script>
 import { store, stagedFiles, unstagedFiles, untrackedFiles, stage, unstage, selectFile, doCommit } from "../store.js";
+import { invoke } from "@tauri-apps/api/core";
 import { SORTS, VIEWS, sortLabel, sortFiles } from "../filelist.js";
 import FileGroup from "./FileGroup.vue";
 
@@ -180,6 +181,13 @@ export default {
   },
   watch: {
     "store.commitTrigger"() { this.commit(); },
+    async amend(val) {
+      if (!val) return;
+      try {
+        const msg = await invoke("head_message");
+        if (this.amend) this.message = msg;
+      } catch (e) { this.toast(String(e)); this.amend = false; }
+    },
     stageView() {
       this.fluidStaged = false;
       this.$nextTick(() => {

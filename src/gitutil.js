@@ -1,17 +1,15 @@
 export function relativeDate(raw) {
   const ts = Number(raw);
   if (!Number.isFinite(ts) || ts <= 0) return raw || "";
-  const sec = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  if (sec < 60) return "刚刚";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return min + " 分钟前";
-  const hour = Math.floor(min / 60);
-  if (hour < 24) return hour + " 小时前";
-  const day = Math.floor(hour / 24);
-  if (day < 7) return day + " 天前";
-  if (day < 30) return Math.floor(day / 7) + " 周前";
-  if (day < 365) return Math.floor(day / 30) + " 个月前";
-  return Math.floor(day / 365) + " 年前";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const dayStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const dayDiff = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+  const hm = (x) => String(x.getHours()).padStart(2, "0") + ":" + String(x.getMinutes()).padStart(2, "0");
+  if (dayDiff === 0) return "今天 " + hm(d);
+  if (dayDiff === 1) return "昨天 " + hm(d);
+  if (dayDiff === 2) return "前天 " + hm(d);
+  return formatDateTime(raw);
 }
 
 export function formatDateTime(raw) {
@@ -130,16 +128,21 @@ export function layoutGraph(commits) {
       lane = active.indexOf(null);
       if (lane === -1) { lane = active.length; active.push(null); }
     }
-    if (c.parents.length === 0) {
-      active[lane] = null;
-    } else {
-      active[lane] = c.parents[0];
-      for (let i = 1; i < c.parents.length; i++) {
-        let pl = active.indexOf(null);
-        if (pl === -1) { pl = active.length; active.push(null); }
-        active[pl] = c.parents[i];
-      }
+    for (let i = 0; i < active.length; i++) {
+      if (i !== lane && active[i] === c.hash) active[i] = null;
     }
+    active[lane] = null;
+    const parents = c.parents || [];
+    parents.forEach((p, idx) => {
+      if (active.indexOf(p) !== -1) return;
+      if (idx === 0) {
+        active[lane] = p;
+        return;
+      }
+      let pl = active.indexOf(null);
+      if (pl === -1) { pl = active.length; active.push(null); }
+      active[pl] = p;
+    });
     return { ...c, lane, row };
   });
 

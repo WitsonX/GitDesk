@@ -42,6 +42,7 @@ export default {
     },
   },
   mounted() {
+    if (/Mac/i.test(navigator.userAgent)) document.body.classList.add("mac");
     this.autoOpen();
     scheduleBadges();
   },
@@ -62,7 +63,7 @@ export default {
       this.toastText = msg;
       this.toastVisible = true;
       clearTimeout(this.toastTimer);
-      this.toastTimer = setTimeout(() => { this.toastVisible = false; }, 2600);
+      this.toastTimer = setTimeout(() => { this.toastVisible = false; }, Math.min(8000, Math.max(2600, msg.length * 90)));
     },
   },
 };

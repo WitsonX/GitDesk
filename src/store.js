@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { splitStatus } from "./gitutil.js";
 import { recentRepos, removeRecent } from "./recent.js";
 import { loadGroups, saveGroups, newId } from "./repogroups.js";
+import { loadFolders, saveFolders } from "./repofolders.js";
 
 const groupState = loadGroups();
 
@@ -24,6 +25,8 @@ export const store = reactive({
   order: groupState.order,
   colors: groupState.colors,
   aliases: groupState.aliases,
+  folders: loadFolders(),
+  folderScans: {},
   entries: [],
   commits: [],
   branches: [],
@@ -61,7 +64,7 @@ export function scheduleBadges() {
 }
 
 export async function refreshBadges() {
-  const paths = store.repos.map((r) => r.path);
+  const paths = badgePaths();
   if (!paths.length) { store.badges = {}; return; }
   if (badgeBusy) { badgeAgain = true; return; }
   badgeBusy = true;
@@ -98,6 +101,14 @@ export async function openRepo(path) {
   } catch (e) { fail(e); return false; } finally { store.busy = false; }
 }
 
+export function badgePaths() {
+  const seen = new Set(store.repos.map((r) => r.path));
+  for (const id of Object.keys(store.folderScans)) {
+    for (const c of store.folderScans[id] || []) seen.add(c.path);
+  }
+  return [...seen];
+}
+
 export async function addRepoPaths(paths, groupId = null) {
   let firstNonRepo = null;
   for (const p of paths) {
@@ -106,7 +117,11 @@ export async function addRepoPaths(paths, groupId = null) {
       if (ok) {
         if (groupId) moveRepo(p, groupId, null);
         await openRepo(p);
-      } else if (!firstNonRepo) firstNonRepo = p;
+        continue;
+      }
+      const nested = await invoke("scan_repos", { root: p });
+      if (nested && nested.length) addFolderProject(p);
+      else if (!firstNonRepo) firstNonRepo = p;
     } catch (e) { fail(e); }
   }
   if (firstNonRepo) store.pendingInit = firstNonRepo;
@@ -207,6 +222,13 @@ export async function doFetch() { return netOp(() => invoke("fetch")); }
 export async function doPull() { return netOp(() => invoke("pull")); }
 export async function doPush() { return netOp(() => invoke("push")); }
 
+export async function pullRepos(paths) {
+  const results = await invoke("pull_repos", { paths });
+  if (store.repo) await refreshAll();
+  else scheduleBadges();
+  return results;
+}
+
 let pendingRetry = null;
 
 async function netOp(run) {
@@ -287,7 +309,25 @@ export async function abortMerge() {
 
 const gToken = (id) => "g:" + id;
 const rToken = (path) => "r:" + path;
+const fToken = (id) => "f:" + id;
 const pkey = (pid) => pid || "root";
+
+const IS_WIN = /Windows/i.test(navigator.userAgent);
+function normPath(p) { return (IS_WIN ? p.toLowerCase() : p).replace(/\\/g, "/"); }
+const baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+
+export function isUnderFolder(path) {
+  const p = normPath(path);
+  for (const f of store.folders) {
+    const r = normPath(f.path).replace(/\/+$/, "");
+    if (p.startsWith(r + "/")) return true;
+  }
+  return false;
+}
+
+function persistFolders() {
+  saveFolders(store.folders);
+}
 
 function persistGroups() {
   saveGroups({
@@ -302,8 +342,13 @@ function persistGroups() {
 export function treeTokens(parentId) {
   const pid = parentId || null;
   const valid = [];
+  for (const f of store.folders) if ((f.parentId || null) === pid) valid.push(fToken(f.id));
   for (const g of store.groups) if ((g.parentId || null) === pid) valid.push(gToken(g.id));
-  for (const r of store.repos) if ((store.membership[r.path] || null) === pid) valid.push(rToken(r.path));
+  for (const r of store.repos) {
+    if ((store.membership[r.path] || null) !== pid) continue;
+    if (isUnderFolder(r.path)) continue;
+    valid.push(rToken(r.path));
+  }
   const validSet = new Set(valid);
   const out = (store.order[pkey(pid)] || []).filter((t) => validSet.has(t));
   const seen = new Set(out);
@@ -331,6 +376,99 @@ export function addGroup(name, parentId = null) {
   }
   insertToken(pid, gToken(g.id), null);
   return g;
+}
+
+export async function scanFolder(id) {
+  const f = store.folders.find((x) => x.id === id);
+  if (!f) return [];
+  try {
+    const list = await invoke("scan_repos", { root: f.path });
+    if (!store.folders.some((x) => x.id === id)) return [];
+    store.folderScans[id] = list;
+    scheduleBadges();
+    return list;
+  } catch (e) {
+    fail(e);
+    if (!store.folderScans[id]) store.folderScans[id] = [];
+    return store.folderScans[id];
+  }
+}
+
+export function addFolderProject(path, name = "") {
+  const np = normPath(path).replace(/\/+$/, "");
+  const same = store.folders.find((f) => {
+    const r = normPath(f.path).replace(/\/+$/, "");
+    return r === np || np.startsWith(r + "/");
+  });
+  if (same) {
+    same.open = true;
+    persistFolders();
+    scanFolder(same.id);
+    return same;
+  }
+  const f = { id: "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), path, name: name || baseName(path), open: true, parentId: null };
+  store.folders.push(f);
+  persistFolders();
+  insertToken(null, fToken(f.id), null);
+  scanFolder(f.id);
+  return f;
+}
+
+export function renameFolder(id, name) {
+  const f = store.folders.find((x) => x.id === id);
+  const v = (name || "").trim();
+  if (f && v) { f.name = v; persistFolders(); }
+}
+
+export function toggleFolder(id) {
+  const f = store.folders.find((x) => x.id === id);
+  if (!f) return;
+  f.open = !f.open;
+  persistFolders();
+  if (f.open) scanFolder(id);
+}
+
+export function moveFolder(id, parentId = null, before = null) {
+  const f = store.folders.find((x) => x.id === id);
+  if (!f) return;
+  const target = parentId && store.groups.some((g) => g.id === parentId) ? parentId : null;
+  const oldParent = f.parentId || null;
+  store.order[pkey(oldParent)] = treeTokens(oldParent).filter((x) => x !== fToken(id));
+  f.parentId = target;
+  if (target) {
+    const pg = store.groups.find((x) => x.id === target);
+    if (pg) pg.open = true;
+  }
+  insertToken(target, fToken(id), before);
+  persistFolders();
+}
+
+export function deleteFolder(id) {
+  const f = store.folders.find((x) => x.id === id);
+  if (!f) return;
+  const base = normPath(f.path).replace(/\/+$/, "");
+  const inside = (p) => normPath(p).startsWith(base + "/");
+  const kids = new Set((store.folderScans[id] || []).map((c) => c.path));
+  for (const r of store.repos) if (inside(r.path)) kids.add(r.path);
+  const pid = f.parentId || null;
+  store.order[pkey(pid)] = (store.order[pkey(pid)] || []).filter((t) => t !== fToken(id));
+  delete store.colors[fToken(id)];
+  delete store.folderScans[id];
+  store.folders = store.folders.filter((x) => x.id !== id);
+  persistFolders();
+  for (const p of kids) {
+    const parent = store.membership[p] || null;
+    if (parent) {
+      store.order[pkey(parent)] = (store.order[pkey(parent)] || []).filter((t) => t !== rToken(p));
+      delete store.membership[p];
+    }
+    removeRecent(p);
+    delete store.aliases[p];
+    delete store.colors[rToken(p)];
+  }
+  store.repos = recentRepos();
+  persistGroups();
+  scheduleBadges();
 }
 
 export function renameGroup(id, name) {
@@ -380,8 +518,10 @@ export function deleteGroup(id) {
       else delete store.membership[p];
     }
   }
+  store.folders.forEach((x) => { if ((x.parentId || null) === id) x.parentId = parent; });
   store.groups = store.groups.filter((x) => x.id !== id);
   persistGroups();
+  persistFolders();
 }
 
 export function moveRepo(path, groupId, before = null) {

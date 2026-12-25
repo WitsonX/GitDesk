@@ -10,33 +10,55 @@
     <div class="repo-tree" :class="{ 'drop-root': dropTarget && dropTarget.pos === 'end' }" ref="tree"
          @contextmenu.self.prevent="openMenu($event, { kind: 'blank' })">
       <template v-for="row in treeRows" :key="row.key">
-        <div v-if="row.kind === 'group'" class="rgroup" :class="rowClasses(row)" :style="{ paddingLeft: (row.depth * 14 + 6) + 'px' }"
+        <div v-if="row.kind === 'folder'" class="rgroup rfolder" :class="rowClasses(row)" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
              :data-row-key="row.key"
-             @pointerdown="onRowPointerDown($event, { kind: 'group', id: row.id })" @click="onRowClick(toggle, row.id)"
-             @contextmenu.prevent.stop="openMenu($event, { kind: 'group', g: row.g })">
-          <span class="tw">
+             @pointerdown="onRowPointerDown($event, { kind: 'folder', id: row.id })" @click="onRowClick(toggleFolder, row.id)"
+             @contextmenu.prevent.stop="openMenu($event, { kind: 'folder', f: row.f })">
+          <span class="tw" :style="{ left: (row.depth * 16) + 'px' }">
             <svg class="chev" :class="{ open: row.open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 6l6 6-6 6" />
             </svg>
           </span>
+          <svg v-if="store.display.icon" class="folder-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+          <input v-if="isEditing('f', row.id)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+                 @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
+          <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
+          <span v-if="folderHasNum(row)" class="rnum">
+            <span v-if="store.display.ahead && folderAhead(row)" class="cnt up" @mouseenter="showTip($event, '待推送合计（所有子仓库）')" @mouseleave="tip = null">{{ folderAhead(row) }}↑</span>
+            <span v-if="store.display.behind && folderBehind(row)" class="cnt down" @mouseenter="showTip($event, '待拉取合计（所有子仓库，基于上次检查远端）')" @mouseleave="tip = null">{{ folderBehind(row) }}↓</span>
+            <span v-if="store.display.changes && folderChanges(row)" class="chg-badge" @mouseenter="showTip($event, '待提交合计（所有子仓库）')" @mouseleave="tip = null">{{ folderChanges(row) }}</span>
+          </span>
+          <span v-else-if="row.count != null" class="gcount">{{ row.count }}</span>
+        </div>
+        <div v-else-if="row.kind === 'fempty'" class="fempty" :style="{ paddingLeft: (row.depth * 16 + (store.display.icon ? 35 : 16)) + 'px' }">未找到 Git 仓库</div>
+        <div v-else-if="row.kind === 'group'" class="rgroup" :class="rowClasses(row)" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
+             :data-row-key="row.key"
+             @pointerdown="onRowPointerDown($event, { kind: 'group', id: row.id })" @click="onRowClick(toggle, row.id)"
+             @contextmenu.prevent.stop="openMenu($event, { kind: 'group', g: row.g })">
+          <span class="tw" :style="{ left: (row.depth * 16) + 'px' }">
+            <svg class="chev" :class="{ open: row.open }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 6l6 6-6 6" />
+            </svg>
+          </span>
+          <svg v-if="store.display.icon" class="grp-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></svg>
           <input v-if="isEditing('g', row.id)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                  @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
           <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
           <span class="gcount">{{ row.count }}</span>
         </div>
-        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch, 'has-icon': store.display.icon }]" :style="{ paddingLeft: (row.depth * 14 + 10) + 'px' }"
+        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch, 'has-icon': store.display.icon }]" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
              :data-row-key="row.key"
-             @pointerdown="onRowPointerDown($event, { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
-             @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r })">
+             @pointerdown="onRowPointerDown($event, row.child ? null : { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
+             @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r, child: row.child })">
           <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                  @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
           <template v-else>
             <svg v-if="store.display.icon" class="repo-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
-            <span class="rname" :style="colorStyle(row.key)">{{ row.name }}</span>
+            <span class="rname" :style="colorStyle(row.colorKey || row.key)">{{ row.name }}</span>
             <span v-if="store.display.branch" class="rbtxt">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}</span>
             <span class="rnum" v-if="hasNum(row.r)">
               <span v-if="store.display.ahead && aheadFor(row.r)" class="cnt up" @mouseenter="showTip($event, '待推送：本地领先远端')" @mouseleave="tip = null">{{ aheadFor(row.r) }}↑</span>
-              <span v-if="store.display.behind && behindFor(row.r)" class="cnt down" @mouseenter="showTip($event, '待拉取：远端领先本地（基于上次抓取）')" @mouseleave="tip = null">{{ behindFor(row.r) }}↓</span>
+              <span v-if="store.display.behind && behindFor(row.r)" class="cnt down" @mouseenter="showTip($event, '待拉取：远端领先本地（基于上次检查远端）')" @mouseleave="tip = null">{{ behindFor(row.r) }}↓</span>
               <span v-if="store.display.changes && changesFor(row.r)" class="chg-badge" @mouseenter="showTip($event, '待提交：未提交的更改')" @mouseleave="tip = null">{{ changesFor(row.r) }}</span>
             </span>
           </template>
@@ -110,7 +132,7 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay } from "../store.js";
+import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos } from "../store.js";
 import { pickFolder } from "../dialog.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -150,6 +172,7 @@ export default {
     window.addEventListener("pointercancel", this.onPointerCancel);
     window.addEventListener("click", this.onCaptureClick, true);
     if (!window.__TAURI_INTERNALS__) return;
+    for (const f of store.folders) scanFolder(f.id);
     this.unlistenDrop = await getCurrentWebview().onDragDropEvent((e) => this.onExternalDrag(e.payload));
   },
   beforeUnmount() {
@@ -169,7 +192,26 @@ export default {
       const rows = [];
       const walk = (pid, depth) => {
         for (const t of treeTokens(pid)) {
-          if (t.startsWith("g:")) {
+          if (t.startsWith("f:")) {
+            const f = this.store.folders.find((x) => x.id === t.slice(2));
+            if (!f) continue;
+            const scan = this.store.folderScans[f.id];
+            const kids = scan || [];
+            rows.push({ kind: "folder", key: t, id: f.id, f, name: f.name, open: f.open, depth, count: scan ? kids.length : null });
+            if (!f.open) continue;
+            if (scan && !kids.length) rows.push({ kind: "fempty", key: t + ":empty", depth: depth + 1 });
+            for (const c of kids) {
+              rows.push({
+                kind: "repo",
+                key: "cr:" + f.id + ":" + c.path,
+                colorKey: "r:" + c.path,
+                r: { path: c.path, name: c.rel, branch: c.branch },
+                name: this.store.aliases[c.path] || c.rel,
+                depth: depth + 1,
+                child: true,
+              });
+            }
+          } else if (t.startsWith("g:")) {
             const g = this.store.groups.find((x) => x.id === t.slice(2));
             if (!g) continue;
             rows.push({ kind: "group", key: t, id: g.id, g, name: g.name, open: g.open, depth, count: this.countRepos(g.id) });
@@ -191,13 +233,22 @@ export default {
       let n = 0;
       for (const p of Object.keys(this.store.membership)) if (this.store.membership[p] === gid) n++;
       for (const g of this.store.groups) if (g.parentId === gid) n += this.countRepos(g.id);
+      for (const f of this.store.folders) {
+        if ((f.parentId || null) !== gid) continue;
+        const scan = this.store.folderScans[f.id];
+        n += scan ? scan.length : 0;
+      }
       return n;
     },
     onRowClick(fn, arg) { if (this.suppressClick) return; fn(arg); },
     switchRepo(r) { if (!this.isActive(r)) openRepo(r.path); },
     async addRepo(group) {
-      const dir = await pickFolder(group ? `选择要添加到「${group.name}」的仓库文件夹` : "选择 Git 仓库文件夹");
+      const dir = await pickFolder(group ? `选择要添加到「${group.name}」的仓库文件夹` : "选择 Git 仓库或项目文件夹");
       if (dir) await addRepoPaths([dir], group ? group.id : null);
+    },
+    async addFolder() {
+      const dir = await pickFolder("选择项目目录（会自动查找其中的 Git 仓库）");
+      if (dir) await addRepoPaths([dir]);
     },
     onExternalDrag(p) {
       if (p.type === "leave") { this.dragOver = false; return; }
@@ -231,6 +282,7 @@ export default {
       this.editing = null;
       const v = e.value.trim();
       if (e.kind === "g") { if (v) renameGroup(e.id, v); }
+      else if (e.kind === "f") { if (v) renameFolder(e.id, v); }
       else renameRepo(e.id, v);
     },
     cancelEdit() { this.editing = null; },
@@ -240,8 +292,53 @@ export default {
       this.beginEdit("g", g.id, g.name);
     },
     toggle(id) { toggleGroup(id); },
+    toggleFolder,
     startRenameGroup(g) { this.beginEdit("g", g.id, g.name); },
     startRenameRepo(r) { this.beginEdit("r", r.path, this.store.aliases[r.path] || r.name); },
+    folderChildren(row) { return this.store.folderScans[row.id] || []; },
+    sumFor(row, fn) {
+      let n = 0;
+      for (const c of this.folderChildren(row)) n += fn.call(this, { path: c.path });
+      return n;
+    },
+    folderAhead(row) { return this.sumFor(row, this.aheadFor); },
+    folderBehind(row) { return this.sumFor(row, this.behindFor); },
+    folderChanges(row) { return this.sumFor(row, this.changesFor); },
+    folderHasNum(row) {
+      return (this.store.display.ahead && this.folderAhead(row)) ||
+        (this.store.display.behind && this.folderBehind(row)) ||
+        (this.store.display.changes && this.folderChanges(row));
+    },
+    rescanFolder(f) {
+      scanFolder(f.id).then((list) => this.toast(`已重新扫描「${f.name}」：${list.length} 个仓库`));
+    },
+    async pullFolder(f) {
+      let kids = this.store.folderScans[f.id] || [];
+      if (!kids.length) kids = await scanFolder(f.id);
+      if (!kids.length) { this.toast(`「${f.name}」下没有找到 Git 仓库`); return; }
+      this.store.busy = true;
+      try {
+        const res = await pullRepos(kids.map((c) => c.path));
+        const ok = res.filter((r) => r.ok).length;
+        const failed = res.filter((r) => !r.ok);
+        if (!failed.length) {
+          this.toast(`「${f.name}」全部拉取完成：${ok} 个仓库`);
+        } else {
+          const relOf = (p) => (kids.find((c) => c.path === p) || {}).rel || p;
+          const detail = failed.map((r) => `${relOf(r.path)}：${r.error}`).join("；");
+          this.toast(`「${f.name}」${ok} 个成功，${failed.length} 个失败（${detail}）`);
+        }
+      } catch (e) { this.toast(String(e)); }
+      finally { this.store.busy = false; }
+    },
+    removeFolder(f) {
+      if (!window.confirm(`移除目录项目「${f.name}」？\n其中的仓库会一并从列表移出（仅移出列表，不会删除磁盘上的文件）。`)) return;
+      const norm = (p) => p.replace(/\\/g, "/").toLowerCase();
+      const base = norm(f.path).replace(/\/+$/, "");
+      const activeInside = this.store.repo && norm(this.store.repo.path).startsWith(base + "/");
+      deleteFolder(f.id);
+      if (activeInside) this.toast("当前打开的仓库已随目录移出列表");
+    },
 
     toggleDisplay,
     openAddMenu(e) {
@@ -259,6 +356,7 @@ export default {
           { header: "操作" },
           { label: "从 URL 克隆…", act: () => this.$emit("open-clone") },
           { label: "添加仓库", act: () => this.addRepo() },
+          { label: "添加目录项目…", act: () => this.addFolder() },
           { label: "新建分组", act: () => this.newGroup() },
           { sep: true },
           { label: "显示", sub: "display" },
@@ -269,7 +367,12 @@ export default {
     rowClasses(row) {
       const dt = this.dropTarget && this.dropTarget.key === row.key ? this.dropTarget : null;
       const di = this.dragItem;
-      const isDragged = !!di && (row.kind === "group" ? di.kind === "group" && di.id === row.id : di.kind === "repo" && di.path === row.r.path);
+      const isDragged = !!di && (
+        row.kind === "folder" ? di.kind === "folder" && di.id === row.id :
+        row.kind === "group" ? di.kind === "group" && di.id === row.id :
+        row.kind === "repo" && !row.child ? di.kind === "repo" && di.path === row.r.path :
+        false
+      );
       return {
         active: row.kind === "repo" && this.isActive(row.r),
         dragging: isDragged,
@@ -309,7 +412,7 @@ export default {
       this.tip = { text, x, y: above ? rect.top - 6 : rect.bottom + 6, above };
     },
     onRowPointerDown(e, item) {
-      if (e.button !== 0) return;
+      if (!item || e.button !== 0) return;
       if (e.target && e.target.closest && e.target.closest("input")) return;
       this.pendingDrag = { item, x: e.clientX, y: e.clientY };
     },
@@ -345,7 +448,7 @@ export default {
         if (y < r.top || y > r.bottom) continue;
         const key = el.getAttribute("data-row-key");
         const row = this.treeRows.find((rw) => rw.key === key);
-        if (!row) return null;
+        if (!row || row.child) return null;
         const pos = this.dropPosForRow(row, y - r.top, r.height);
         return this.validDrop(row, pos) ? { key, pos } : null;
       }
@@ -373,11 +476,16 @@ export default {
       return false;
     },
     dropParentOf(row) {
-      return row.kind === "group" ? (row.g.parentId || null) : (this.store.membership[row.r.path] || null);
+      if (row.kind === "group") return row.g.parentId || null;
+      if (row.kind === "repo") return this.store.membership[row.r.path] || null;
+      if (row.kind === "folder") return row.f.parentId || null;
+      return null;
     },
     validDrop(row, pos) {
       const item = this.dragItem;
       if (!item) return false;
+      if (row.kind === "folder" && pos === "inside") return false;
+      if (item.kind === "folder") return true;
       if (item.kind === "group") {
         if (row.kind === "group" && pos === "inside") {
           if (row.id === item.id || this.groupInside(row.id, item.id)) return false;
@@ -400,6 +508,7 @@ export default {
       if (!dt) return;
       if (dt.pos === "end") {
         if (item.kind === "repo") moveRepo(item.path, null, null);
+        else if (item.kind === "folder") moveFolder(item.id, null, null);
         else moveGroup(item.id, null, null);
         return;
       }
@@ -421,6 +530,7 @@ export default {
       if (pos === "inside") {
         setGroupOpen(row.id, true);
         if (item.kind === "repo") moveRepo(item.path, row.id, null);
+        else if (item.kind === "folder") moveFolder(item.id, row.id, null);
         else moveGroup(item.id, row.id, null);
         return;
       }
@@ -429,6 +539,7 @@ export default {
       const idx = list.indexOf(row.key);
       const before = pos === "before" ? row.key : (idx >= 0 ? list[idx + 1] || null : null);
       if (item.kind === "repo") moveRepo(item.path, parent, before);
+      else if (item.kind === "folder") moveFolder(item.id, parent, before);
       else moveGroup(item.id, parent, before);
     },
 
@@ -450,9 +561,11 @@ export default {
       const items = [];
       const colorsItem = { colors: true };
       if (target.kind === "repo") {
-        items.push({ label: "新建分组", act: () => { const g = addGroup("新分组", this.store.membership[target.r.path] || null); this.beginEdit("g", g.id, g.name); } });
-        items.push({ label: "添加仓库", act: () => this.addRepo() });
-        items.push({ sep: true });
+        if (!target.child) {
+          items.push({ label: "新建分组", act: () => { const g = addGroup("新分组", this.store.membership[target.r.path] || null); this.beginEdit("g", g.id, g.name); } });
+          items.push({ label: "添加仓库", act: () => this.addRepo() });
+          items.push({ sep: true });
+        }
         items.push({ label: this.finderLabel, act: () => openIn("folder", target.r.path) });
         items.push({ label: "在 VS Code 中打开", act: () => openIn("vscode", target.r.path) });
         items.push({ label: "在终端中打开", act: () => openIn("terminal", target.r.path) });
@@ -461,8 +574,23 @@ export default {
         items.push({ label: "重命名", act: () => this.startRenameRepo(target.r) });
         items.push({ label: "设置字体颜色", keep: true, act: () => { this.menu.showColors = true; } });
         items.push(colorsItem);
+        if (!target.child) {
+          items.push({ sep: true });
+          items.push({ label: "删除", danger: true, act: () => this.removeRepo(target.r) });
+        }
+      } else if (target.kind === "folder") {
+        items.push({ label: "全部拉取", act: () => this.pullFolder(target.f) });
+        items.push({ label: "重新扫描目录", act: () => this.rescanFolder(target.f) });
         items.push({ sep: true });
-        items.push({ label: "删除", danger: true, act: () => this.removeRepo(target.r) });
+        items.push({ label: this.finderLabel, act: () => openIn("folder", target.f.path) });
+        items.push({ label: "在 VS Code 中打开", act: () => openIn("vscode", target.f.path) });
+        items.push({ label: "在终端中打开", act: () => openIn("terminal", target.f.path) });
+        items.push({ sep: true });
+        items.push({ label: "重命名", act: () => this.beginEdit("f", target.f.id, target.f.name) });
+        items.push({ label: "设置字体颜色", keep: true, act: () => { this.menu.showColors = true; } });
+        items.push(colorsItem);
+        items.push({ sep: true });
+        items.push({ label: "移除目录项目", danger: true, act: () => this.removeFolder(target.f) });
       } else if (target.kind === "group") {
         items.push({ label: "新建子分组", act: () => this.newGroup(target.g) });
         items.push({ label: "添加仓库到此分组", act: () => this.addRepo(target.g) });
@@ -475,6 +603,7 @@ export default {
       } else {
         items.push({ label: "新建分组", act: () => this.newGroup() });
         items.push({ label: "添加仓库", act: () => this.addRepo() });
+        items.push({ label: "添加目录项目…", act: () => this.addFolder() });
       }
       const w = 200, h = items.length * 30 + 20;
       const x = Math.max(6, Math.min(e.clientX, window.innerWidth - w - 8));
@@ -489,7 +618,7 @@ export default {
     applyColor(color) {
       const t = this.menu && this.menu.target;
       if (t) {
-        const key = t.kind === "repo" ? "r:" + t.r.path : t.kind === "group" ? "g:" + t.g.id : null;
+        const key = t.kind === "repo" ? "r:" + t.r.path : t.kind === "group" ? "g:" + t.g.id : t.kind === "folder" ? "f:" + t.f.id : null;
         if (key) setItemColor(key, color);
       }
       this.menu = null;
@@ -503,7 +632,9 @@ export default {
       forgetRepo(r.path);
     },
     removeGroup(g) {
-      const empty = this.countRepos(g.id) === 0 && !this.store.groups.some((x) => x.parentId === g.id);
+      const empty = this.countRepos(g.id) === 0
+        && !this.store.groups.some((x) => x.parentId === g.id)
+        && !this.store.folders.some((x) => (x.parentId || null) === g.id);
       if (!empty && !window.confirm(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`)) return;
       deleteGroup(g.id);
     },

@@ -7,16 +7,17 @@
     <div v-if="!files.length && emptyText" class="empty" style="padding:8px">{{ emptyText }}</div>
     <div v-else-if="view === 'tree'" class="flist tree">
       <template v-for="r in treeRows" :key="r.key">
-        <div v-if="r.dir" class="fdirrow" :style="{ paddingLeft: (4 + r.depth * 14) + 'px' }" @click="toggleDir(r.path)">
-          <input type="checkbox" :checked="dirAllStaged(r.path)" @click.stop.prevent="$emit('toggle-files', dirFiles(r.path))" />
+        <div v-if="r.dir" class="fdirrow" :style="{ paddingLeft: (4 + r.depth * 16) + 'px' }" @click="toggleDir(r.path)">
           <span class="tw"><svg class="chev" :class="{ open: !collapsed.has(r.path) }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg></span>
-          <svg class="fico" width="17" height="17" viewBox="0 0 24 24" fill="#93c8f7" stroke="#559ce0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <input type="checkbox" :checked="dirAllStaged(r.path)" @click.stop.prevent="$emit('toggle-files', dirFiles(r.path))" />
+          <svg class="fico" width="18" height="18" viewBox="0 0 24 24" fill="#93c8f7" stroke="#559ce0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path v-if="collapsed.has(r.path)" d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
             <path v-else d="M6 14l1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
           </svg>
           {{ r.name }}
         </div>
-        <div v-else class="frow" :style="{ paddingLeft: (4 + r.depth * 14) + 'px' }" :class="{ selected: keyOf(r.file) === sel }" @click="$emit('select', r.file)">
+        <div v-else class="frow" :style="{ paddingLeft: (4 + r.depth * 16) + 'px' }" :class="{ selected: keyOf(r.file) === sel }" @click="$emit('select', r.file)">
+          <span class="fgutter"></span>
           <input type="checkbox" :checked="r.file.staged" @click.stop.prevent="$emit('toggle', r.file)" />
           <span class="st" :class="statusClass(r.file)">{{ statusLabel(r.file) }}</span>
           <span class="fname">{{ r.name }}</span>
