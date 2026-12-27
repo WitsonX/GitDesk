@@ -12,7 +12,7 @@ export function rememberRepo(summary) {
   } else {
     list.push({ path: summary.path, name: summary.name, branch: summary.branch });
   }
-  localStorage.setItem(KEY, JSON.stringify(list.slice(0, 8)));
+  localStorage.setItem(KEY, JSON.stringify(list));
 }
 
 export function removeRecent(path) {

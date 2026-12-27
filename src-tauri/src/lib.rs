@@ -92,6 +92,66 @@ fn open_terminal(p: &Path) -> Result<(), String> {
     Err("无法打开终端，请确认已安装终端程序".to_string())
 }
 
+#[cfg(target_os = "macos")]
+fn open_default(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("open");
+    c.arg(p);
+    spawn_checked(c, "无法打开文件")
+}
+
+#[cfg(target_os = "windows")]
+fn open_default(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("cmd");
+    c.args(["/C", "start", ""]).arg(p);
+    spawn_checked(c, "无法打开文件")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_default(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("xdg-open");
+    c.arg(p);
+    spawn_checked(c, "无法打开文件")
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_path(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("open");
+    c.arg("-R").arg(p);
+    spawn_checked(c, "无法在访达中显示")
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_path(p: &Path) -> Result<(), String> {
+    let mut c = Command::new("explorer");
+    c.arg(format!("/select,{}", p.display()));
+    c.spawn().map(|_| ()).map_err(|e| format!("无法在资源管理器中显示：{e}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reveal_path(p: &Path) -> Result<(), String> {
+    match p.parent() {
+        Some(dir) => open_folder(dir),
+        None => open_folder(p),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn quick_look(p: &Path) -> Result<(), String> {
+    Command::new("qlmanage")
+        .arg("-p")
+        .arg(p)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开快速查看：{e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quick_look(_p: &Path) -> Result<(), String> {
+    Err("当前系统不支持快速查看".to_string())
+}
+
 #[tauri::command]
 fn open_in(kind: String, path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
@@ -101,7 +161,19 @@ fn open_in(kind: String, path: String) -> Result<(), String> {
     match kind.as_str() {
         "folder" => open_folder(&p),
         "vscode" => open_vscode(&p),
-        "terminal" => open_terminal(&p),
+        "terminal" => {
+            if p.is_file() {
+                match p.parent() {
+                    Some(dir) => open_terminal(dir),
+                    None => Err("无法确定所在文件夹".to_string()),
+                }
+            } else {
+                open_terminal(&p)
+            }
+        }
+        "open" => open_default(&p),
+        "reveal" => reveal_path(&p),
+        "quicklook" => quick_look(&p),
         _ => Err(format!("不支持的打开方式：{kind}")),
     }
 }
@@ -123,14 +195,27 @@ pub fn run() {
             git::file_diff,
             git::commit_files,
             git::commit_diff,
+            git::show_file_at_commit,
             git::stage_files,
             git::unstage_files,
+            git::stage_hunk,
+            git::unstage_hunk,
+            git::discard_file,
+            git::discard_hunk,
+            git::rollback_commit_file,
+            git::rollback_commit_hunk,
+            git::ignore_paths,
+            git::stop_tracking,
+            git::remove_paths,
+            git::reset_paths,
             git::commit,
             git::head_message,
+            git::undo_last_commit,
             git::branches,
             git::tags,
             git::stashes,
             git::fetch,
+            git::fetch_repo,
             git::pull,
             git::push,
             git::abort_merge,

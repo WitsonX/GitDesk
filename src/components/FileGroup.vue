@@ -7,7 +7,7 @@
     <div v-if="!files.length && emptyText" class="empty" style="padding:8px">{{ emptyText }}</div>
     <div v-else-if="view === 'tree'" class="flist tree">
       <template v-for="r in treeRows" :key="r.key">
-        <div v-if="r.dir" class="fdirrow" :style="{ paddingLeft: (4 + r.depth * 16) + 'px' }" @click="toggleDir(r.path)">
+        <div v-if="r.dir" class="fdirrow" :class="{ selected: cursor === dirKey(r.path) }" :style="{ paddingLeft: (4 + r.depth * 16) + 'px' }" @click="toggleDir(r.path)" @contextmenu.prevent.stop="$emit('menu-dir', r.path, $event)">
           <span class="tw"><svg class="chev" :class="{ open: !collapsed.has(r.path) }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg></span>
           <input type="checkbox" :checked="dirAllStaged(r.path)" @click.stop.prevent="$emit('toggle-files', dirFiles(r.path))" />
           <svg class="fico" width="18" height="18" viewBox="0 0 24 24" fill="#93c8f7" stroke="#559ce0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -16,7 +16,7 @@
           </svg>
           {{ r.name }}
         </div>
-        <div v-else class="frow" :style="{ paddingLeft: (4 + r.depth * 16) + 'px' }" :class="{ selected: keyOf(r.file) === sel }" @click="$emit('select', r.file)">
+        <div v-else class="frow" :style="{ paddingLeft: (4 + r.depth * 16) + 'px' }" :class="{ selected: cursor ? cursor === keyOf(r.file) : selected.includes(keyOf(r.file)) }" :data-fkey="keyOf(r.file)" @click="$emit('select', r.file, $event)" @contextmenu.prevent.stop="$emit('menu', r.file, $event)">
           <span class="fgutter"></span>
           <input type="checkbox" :checked="r.file.staged" @click.stop.prevent="$emit('toggle', r.file)" />
           <span class="st" :class="statusClass(r.file)">{{ statusLabel(r.file) }}</span>
@@ -26,7 +26,7 @@
     </div>
     <div v-else-if="view === 'multi'" class="flist multi">
       <div class="fl-head"><span class="hlead"></span><span class="hname">文件名</span><span class="hpath">路径</span></div>
-      <div class="frow" v-for="f in files" :key="f.path" :class="{ selected: keyOf(f) === sel }" @click="$emit('select', f)">
+      <div class="frow" v-for="f in files" :key="f.path" :class="{ selected: cursor ? cursor === keyOf(f) : selected.includes(keyOf(f)) }" :data-fkey="keyOf(f)" @click="$emit('select', f, $event)" @contextmenu.prevent.stop="$emit('menu', f, $event)">
         <input type="checkbox" :checked="f.staged" @click.stop.prevent="$emit('toggle', f)" />
         <span class="st" :class="statusClass(f)">{{ statusLabel(f) }}</span>
         <span class="fname">{{ splitPath(f.path).name }}</span>
@@ -34,7 +34,7 @@
       </div>
     </div>
     <div v-else class="flist">
-      <div class="frow" v-for="f in files" :key="f.path" :class="{ selected: keyOf(f) === sel }" @click="$emit('select', f)">
+      <div class="frow" v-for="f in files" :key="f.path" :class="{ selected: cursor ? cursor === keyOf(f) : selected.includes(keyOf(f)) }" :data-fkey="keyOf(f)" @click="$emit('select', f, $event)" @contextmenu.prevent.stop="$emit('menu', f, $event)">
         <input type="checkbox" :checked="f.staged" @click.stop.prevent="$emit('toggle', f)" />
         <span class="st" :class="statusClass(f)">{{ statusLabel(f) }}</span>
         <span class="fname"><span class="fdir">{{ splitPath(f.path).dir }}</span>{{ splitPath(f.path).name }}</span>
@@ -55,9 +55,10 @@ export default {
     view: { type: String, default: "single" },
     mode: { type: String, default: "mixed" },
     emptyText: { type: String, default: "" },
-    sel: { type: String, default: "" },
+    selected: { type: Array, default: () => [] },
+    cursor: { type: String, default: "" },
   },
-  emits: ["select", "toggle", "toggle-all", "toggle-files"],
+  emits: ["select", "toggle", "toggle-all", "toggle-files", "menu", "menu-dir"],
   data() {
     return { collapsed: new Set() };
   },
@@ -84,6 +85,33 @@ export default {
     dirAllStaged(path) {
       const list = this.dirFiles(path);
       return list.length > 0 && list.every((f) => f.staged);
+    },
+    dirKey(path) { return this.mode + ":d:" + path; },
+    allDirs() {
+      const set = new Set();
+      for (const f of this.files) {
+        const parts = f.path.split("/");
+        for (let i = 1; i < parts.length; i++) set.add(parts.slice(0, i).join("/"));
+      }
+      return set;
+    },
+    expandAll() { this.collapsed = new Set(); },
+    collapseAll() { this.collapsed = this.allDirs(); },
+    isDirCollapsed(path) { return this.collapsed.has(path); },
+    setDirOpen(path, open) {
+      if (this.collapsed.has(path) === !open) return;
+      const next = new Set(this.collapsed);
+      if (open) next.delete(path); else next.add(path);
+      this.collapsed = next;
+    },
+    visibleRows() {
+      if (this.view === "tree") {
+        return this.treeRows.map((r) => {
+          if (r.dir) return { kind: "dir", key: this.dirKey(r.path), path: r.path, depth: r.depth };
+          return { kind: "file", key: this.keyOf(r.file), file: r.file, depth: r.depth, parent: dirOf(r.file.path) || null };
+        });
+      }
+      return this.files.map((f) => ({ kind: "file", key: this.keyOf(f), file: f }));
     },
   },
 };

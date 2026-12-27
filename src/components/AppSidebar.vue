@@ -1,5 +1,5 @@
 <template>
-  <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" @scroll="menu = null; tip = null">
+  <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" tabindex="-1" @pointerdown="focusSelf" @scroll="menu = null; tip = null">
     <div class="side-title">仓库
       <span class="title-actions">
         <span class="add add-drop" title="操作" @click="openAddMenu($event)">
@@ -46,14 +46,23 @@
           <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
           <span class="gcount">{{ row.count }}</span>
         </div>
-        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch, 'has-icon': store.display.icon }]" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
+        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch, 'has-icon': store.display.icon || !!busyKind(row.r) }]" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
              :data-row-key="row.key"
              @pointerdown="onRowPointerDown($event, row.child ? null : { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
              @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r, child: row.child })">
           <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                  @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
           <template v-else>
-            <svg v-if="store.display.icon" class="repo-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
+            <span v-if="busyKind(row.r) === 'spin'" class="repo-ico repo-spin" @mouseenter="showTip($event, busyTip(row.r))" @mouseleave="tip = null">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9" /><path d="M12 3 8.4.4M12 3l-3.6 2.6" /></svg>
+            </span>
+            <span v-else-if="busyKind(row.r) === 'pull'" class="repo-ico repo-anim pulling" @mouseenter="showTip($event, busyTip(row.r))" @mouseleave="tip = null">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+            </span>
+            <span v-else-if="busyKind(row.r) === 'push'" class="repo-ico repo-anim pushing" @mouseenter="showTip($event, busyTip(row.r))" @mouseleave="tip = null">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            </span>
+            <svg v-else-if="store.display.icon" class="repo-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
             <span class="rname" :style="colorStyle(row.colorKey || row.key)">{{ row.name }}</span>
             <span v-if="store.display.branch" class="rbtxt">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}</span>
             <span class="rnum" v-if="hasNum(row.r)">
@@ -132,7 +141,7 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos } from "../store.js";
+import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking } from "../store.js";
 import { pickFolder } from "../dialog.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -148,6 +157,7 @@ export default {
       dragOver: false,
       open: { branches: true, remotes: true, tags: false, stashes: true },
       editing: null,
+      cursor: "",
       pendingDrag: null,
       dragItem: null,
       dropTarget: null,
@@ -174,6 +184,15 @@ export default {
     if (!window.__TAURI_INTERNALS__) return;
     for (const f of store.folders) scanFolder(f.id);
     this.unlistenDrop = await getCurrentWebview().onDragDropEvent((e) => this.onExternalDrag(e.payload));
+  },
+  watch: {
+    "store.repo"(repo) {
+      if (!repo) return;
+      this.$nextTick(() => {
+        const el = this.$el && this.$el.querySelector(".repo.active");
+        if (el) el.scrollIntoView({ block: "nearest" });
+      });
+    },
   },
   beforeUnmount() {
     window.removeEventListener("mousedown", this.onGlobalMouseDown);
@@ -229,6 +248,16 @@ export default {
   },
   methods: {
     isActive(r) { return this.store.repo && r.path === this.store.repo.path; },
+    busyKind(r) {
+      if (isRepoChecking(r.path)) return "spin";
+      if (!this.isActive(r) || !this.store.netOp) return null;
+      return this.store.netOp === "pull" || this.store.netOp === "push" ? this.store.netOp : "spin";
+    },
+    busyTip(r) {
+      const op = this.isActive(r) && this.store.netOp;
+      const map = { fetch: "正在检查远端（Fetch）…", pull: "正在拉取（Pull）…", push: "正在推送（Push）…" };
+      return (op && map[op]) || "正在检查远端（Fetch）…";
+    },
     countRepos(gid) {
       let n = 0;
       for (const p of Object.keys(this.store.membership)) if (this.store.membership[p] === gid) n++;
@@ -240,7 +269,11 @@ export default {
       }
       return n;
     },
-    onRowClick(fn, arg) { if (this.suppressClick) return; fn(arg); },
+    onRowClick(fn, arg) {
+      if (this.suppressClick) return;
+      this.cursor = "";
+      fn(arg);
+    },
     switchRepo(r) { if (!this.isActive(r)) openRepo(r.path); },
     async addRepo(group) {
       const dir = await pickFolder(group ? `选择要添加到「${group.name}」的仓库文件夹` : "选择 Git 仓库或项目文件夹");
@@ -375,6 +408,7 @@ export default {
       );
       return {
         active: row.kind === "repo" && this.isActive(row.r),
+        cursor: row.key === this.cursor,
         dragging: isDragged,
         "drop-inside": !!dt && dt.pos === "inside",
         "drop-before": !!dt && dt.pos === "before",
@@ -410,6 +444,79 @@ export default {
       const x = Math.max(6, Math.min(rect.left, window.innerWidth - w - 8));
       const above = rect.top > 42;
       this.tip = { text, x, y: above ? rect.top - 6 : rect.bottom + 6, above };
+    },
+    focusSelf(e) {
+      const t = e.target;
+      if (t && t.closest && t.closest("input, textarea, select, button, [contenteditable]")) return;
+      this.$el.focus({ preventScroll: true });
+    },
+    navEntries() {
+      return this.treeRows
+        .filter((row) => row.kind !== "fempty")
+        .map((row) => ({ row, key: row.key, kind: row.kind, depth: row.depth }));
+    },
+    currentEntry() {
+      const ents = this.navEntries();
+      const byCursor = ents.find((en) => en.key === this.cursor);
+      if (byCursor) return byCursor;
+      return ents.find((en) => en.kind === "repo" && this.isActive(en.row.r)) || null;
+    },
+    applyCursor(entry) {
+      this.cursor = entry.key;
+      this.$nextTick(() => {
+        const el = this.$el.querySelector(".repo.cursor, .rgroup.cursor");
+        if (el) el.scrollIntoView({ block: "nearest" });
+      });
+    },
+    moveSel(delta) {
+      const ents = this.navEntries();
+      if (!ents.length) return;
+      const curIdx = ents.findIndex((en) => en.key === this.cursor);
+      let idx = curIdx >= 0 ? curIdx : ents.findIndex((en) => en.kind === "repo" && this.isActive(en.row.r));
+      if (idx < 0) idx = delta > 0 ? -1 : ents.length;
+      const next = Math.max(0, Math.min(ents.length - 1, idx + delta));
+      if (next === curIdx) return;
+      this.applyCursor(ents[next]);
+    },
+    setRowOpen(entry, open) {
+      const row = entry.row;
+      if (row.open === open) return;
+      if (entry.kind === "group") setGroupOpen(row.id, open);
+      else if (entry.kind === "folder") toggleFolder(row.id);
+    },
+    cursorToParent(entries, cur) {
+      const i = entries.findIndex((en) => en.key === cur.key);
+      for (let j = i - 1; j >= 0; j--) {
+        if (entries[j].depth < cur.depth) { this.applyCursor(entries[j]); return; }
+      }
+    },
+    moveHorizontal(dir) {
+      const entries = this.navEntries();
+      const cur = this.currentEntry();
+      if (!cur) return;
+      const i = entries.findIndex((en) => en.key === cur.key);
+      if (dir > 0) {
+        if (cur.kind === "repo") return;
+        if (!cur.row.open) {
+          this.setRowOpen(cur, true);
+          return;
+        }
+        const next = entries[i + 1];
+        if (next && next.depth > cur.depth) this.applyCursor(next);
+        return;
+      }
+      if (cur.kind !== "repo" && cur.row.open) {
+        this.setRowOpen(cur, false);
+        return;
+      }
+      this.cursorToParent(entries, cur);
+    },
+    activateCursor() {
+      const en = this.currentEntry();
+      if (!en) return;
+      if (en.kind === "repo") this.switchRepo(en.row.r);
+      else if (en.kind === "group") this.toggle(en.row.id);
+      else if (en.kind === "folder") toggleFolder(en.row.id);
     },
     onRowPointerDown(e, item) {
       if (!item || e.button !== 0) return;
@@ -554,6 +661,19 @@ export default {
       if (e.key === "Escape") {
         this.menu = null;
         if (this.editing) this.cancelEdit();
+        return;
+      }
+      if (document.activeElement !== this.$el || this.menu || this.editing) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        this.moveSel(e.key === "ArrowDown" ? 1 : -1);
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        this.moveHorizontal(e.key === "ArrowRight" ? 1 : -1);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        this.activateCursor();
       }
     },
     openMenu(e, target) {

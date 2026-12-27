@@ -46,6 +46,37 @@ fn run_git(repo: Option<&Path>, args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn run_git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = git_command();
+    cmd.arg("-C").arg(repo);
+    cmd.args(args);
+    let out = cmd.output().map_err(|e| format!("无法启动 git：{e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn run_git_stdin(repo: &Path, args: &[&str], input: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    let mut cmd = git_command();
+    cmd.arg("-c").arg("core.quotepath=false");
+    cmd.arg("-C").arg(repo);
+    cmd.args(args);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动 git：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).map_err(|e| format!("无法写入 git：{e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("git 执行失败：{e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 fn repo_path(state: &AppState) -> Result<PathBuf, String> {
     state.repo.lock().unwrap().clone().ok_or_else(|| "尚未打开仓库".to_string())
 }
@@ -134,6 +165,7 @@ pub struct RepoSummary {
     pub behind: u32,
     pub changes: usize,
     pub merging: bool,
+    pub has_remote: bool,
 }
 
 fn summarize(repo: &Path) -> Result<RepoSummary, String> {
@@ -141,7 +173,14 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
     let top = top.trim();
     let top_path = Path::new(top);
     let name = top_path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| top.to_string());
-    let branch = run_git(Some(top_path), &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default().trim().to_string();
+    // 尚无提交的分支 HEAD 指向未创建，rev-parse 会失败，需要回退到 symbolic-ref 取分支名
+    let branch = match run_git(Some(top_path), &["rev-parse", "--abbrev-ref", "HEAD"]) {
+        Ok(s) => s.trim().to_string(),
+        Err(_) => run_git(Some(top_path), &["symbolic-ref", "--short", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+    };
 
     let (ahead, behind) = match run_git(Some(top_path), &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
         Ok(s) => {
@@ -153,11 +192,14 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
         Err(_) => (0, 0),
     };
 
-    let status = run_git(Some(top_path), &["status", "--porcelain"])?;
+    let status = run_git(Some(top_path), &["status", "--porcelain", "--untracked-files=all"])?;
     let changes = status.lines().filter(|l| !l.trim().is_empty()).count();
     let merging = top_path.join(".git").join("MERGE_HEAD").exists();
+    let has_remote = run_git(Some(top_path), &["remote"])
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
 
-    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging })
+    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging, has_remote })
 }
 
 #[tauri::command]
@@ -181,10 +223,8 @@ pub struct FileEntry {
     pub y: char,
 }
 
-#[tauri::command]
-pub fn repo_status(state: tauri::State<AppState>) -> Result<Vec<FileEntry>, String> {
-    let repo = repo_path(&state)?;
-    let out = run_git(Some(&repo), &["status", "--porcelain"])?;
+fn read_status(repo: &Path) -> Result<Vec<FileEntry>, String> {
+    let out = run_git(Some(repo), &["status", "--porcelain", "--untracked-files=all"])?;
     let mut entries = Vec::new();
     for line in out.lines() {
         if line.len() < 4 { continue; }
@@ -198,6 +238,12 @@ pub fn repo_status(state: tauri::State<AppState>) -> Result<Vec<FileEntry>, Stri
         entries.push(FileEntry { path, x, y });
     }
     Ok(entries)
+}
+
+#[tauri::command]
+pub fn repo_status(state: tauri::State<AppState>) -> Result<Vec<FileEntry>, String> {
+    let repo = repo_path(&state)?;
+    read_status(&repo)
 }
 
 #[derive(Serialize)]
@@ -286,10 +332,27 @@ pub fn commit_files(hash: String, state: tauri::State<AppState>) -> Result<Vec<F
 #[tauri::command]
 pub fn commit_diff(hash: String, path: String, state: tauri::State<AppState>) -> Result<String, String> {
     let repo = repo_path(&state)?;
-    match first_parent(&repo, &hash)? {
-        Some(p) => run_git(Some(&repo), &["diff", "--no-color", &p, &hash, "--", &path]),
-        None => run_git(Some(&repo), &["show", "--format=", "--no-color", &hash, "--", &path]),
-    }
+    commit_patch(&repo, &hash, &path)
+}
+
+fn file_at_commit_to_temp(repo: &Path, hash: &str, path: &str) -> Result<PathBuf, String> {
+    let spec = format!("{hash}:{path}");
+    let bytes = run_git_bytes(repo, &["show", &spec])
+        .map_err(|_| "该提交中不存在此文件（可能已被删除或重命名）".to_string())?;
+    let dir = std::env::temp_dir().join("GitDesk");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
+    let name = Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let short: String = hash.chars().take(8).collect();
+    let out = dir.join(format!("{short}-{name}"));
+    std::fs::write(&out, &bytes).map_err(|e| format!("无法写入临时文件：{e}"))?;
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn show_file_at_commit(hash: String, path: String, state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    let out = file_at_commit_to_temp(&repo, &hash, &path)?;
+    Ok(out.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -301,19 +364,277 @@ pub fn stage_files(paths: Vec<String>, state: tauri::State<AppState>) -> Result<
     Ok(())
 }
 
+fn unstage_in(repo: &Path, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() { return Ok(()); }
+    // 尚无提交的分支没有 HEAD，git restore --staged 会报 could not resolve HEAD
+    let has_head = run_git(Some(repo), &["rev-parse", "--verify", "HEAD"]).is_ok();
+    if has_head {
+        let mut args = vec!["restore", "--staged", "--"];
+        for p in paths { args.push(p.as_str()); }
+        run_git(Some(repo), &args)?;
+    } else {
+        let mut args = vec!["rm", "--cached", "-f", "--"];
+        for p in paths { args.push(p.as_str()); }
+        run_git(Some(repo), &args)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn unstage_files(paths: Vec<String>, state: tauri::State<AppState>) -> Result<(), String> {
     let repo = repo_path(&state)?;
-    let mut args = vec!["restore", "--staged", "--"];
-    for p in &paths { args.push(p); }
-    run_git(Some(&repo), &args)?;
+    unstage_in(&repo, &paths)
+}
+
+fn discard_file_in(repo: &Path, path: &str, staged: bool) -> Result<(), String> {
+    let mut args = vec!["restore"];
+    if staged {
+        let has_head = run_git(Some(repo), &["rev-parse", "--verify", "HEAD"]).is_ok();
+        if !has_head { return Err("当前仓库还没有提交，无法放弃此文件".to_string()); }
+        args.extend(["--source=HEAD", "--staged", "--worktree", "--", path]);
+    } else {
+        args.extend(["--worktree", "--", path]);
+    }
+    run_git(Some(repo), &args)?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn discard_file(path: String, staged: bool, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    discard_file_in(&repo, &path, staged)
+}
+
+fn split_diff_hunks(diff: &str) -> (String, Vec<String>) {
+    let mut header = String::new();
+    let mut hunks: Vec<String> = Vec::new();
+    let mut in_hunk = false;
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("@@") {
+            in_hunk = true;
+            hunks.push(line.to_string());
+        } else if in_hunk {
+            if let Some(last) = hunks.last_mut() { last.push_str(line); }
+        } else {
+            header.push_str(line);
+        }
+    }
+    (header, hunks)
+}
+
+fn hunk_patch(diff: &str, header_line: &str, missing: &str) -> Result<String, String> {
+    let (file_header, hunks) = split_diff_hunks(diff);
+    let want = header_line.trim_end_matches(['\r', '\n']);
+    let hunk = hunks
+        .iter()
+        .find(|h| h.lines().next().map(|l| l.trim_end_matches('\r')) == Some(want))
+        .ok_or_else(|| missing.to_string())?;
+    let mut patch = file_header.trim_start_matches('\n').to_string();
+    patch.push_str(hunk);
+    if !patch.ends_with('\n') { patch.push('\n'); }
+    Ok(patch)
+}
+
+fn stage_hunk_in(repo: &Path, path: &str, header_line: &str) -> Result<(), String> {
+    let diff = run_git(Some(repo), &["diff", "--no-color", "--", path])?;
+    let patch = hunk_patch(&diff, header_line, "找不到要暂存的区块，请刷新差异后重试")?;
+    run_git_stdin(repo, &["apply", "--cached", "--recount", "--whitespace=nowarn"], patch.as_bytes())
+        .map_err(|e| format!("无法暂存区块：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stage_hunk(path: String, header: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    stage_hunk_in(&repo, &path, &header)
+}
+
+fn unstage_hunk_in(repo: &Path, path: &str, header_line: &str) -> Result<(), String> {
+    let diff = run_git(Some(repo), &["diff", "--no-color", "--cached", "--", path])?;
+    let patch = hunk_patch(&diff, header_line, "找不到要取消暂存的区块，请刷新差异后重试")?;
+    run_git_stdin(repo, &["apply", "-R", "--cached", "--recount", "--whitespace=nowarn"], patch.as_bytes())
+        .map_err(|e| format!("无法取消暂存区块：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn unstage_hunk(path: String, header: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    unstage_hunk_in(&repo, &path, &header)
+}
+
+fn discard_hunk_in(repo: &Path, path: &str, header_line: &str, staged: bool) -> Result<(), String> {
+    let mut diff_args = vec!["diff", "--no-color"];
+    if staged { diff_args.push("--cached"); }
+    diff_args.extend(["--", path]);
+    let diff = run_git(Some(repo), &diff_args)?;
+    let patch = hunk_patch(&diff, header_line, "找不到要放弃的区块，请刷新差异后重试")?;
+    if !staged {
+        run_git_stdin(repo, &["apply", "-R", "--recount", "--whitespace=nowarn"], patch.as_bytes())
+            .map_err(|e| format!("无法放弃区块：{e}"))?;
+        return Ok(());
+    }
+    // 已暂存的区块：工作区与暂存区一起撤回；工作区有额外改动时不动索引
+    run_git_stdin(repo, &["apply", "-R", "--recount", "--whitespace=nowarn"], patch.as_bytes())
+        .map_err(|e| format!("工作区该区块有额外改动，无法同时放弃：{e}"))?;
+    if let Err(e) = run_git_stdin(repo, &["apply", "-R", "--cached", "--recount", "--whitespace=nowarn"], patch.as_bytes()) {
+        let _ = run_git_stdin(repo, &["apply", "--recount", "--whitespace=nowarn"], patch.as_bytes());
+        return Err(format!("无法放弃区块：{e}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn discard_hunk(path: String, header: String, staged: bool, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    discard_hunk_in(&repo, &path, &header, staged)
+}
+
+fn commit_patch(repo: &Path, hash: &str, path: &str) -> Result<String, String> {
+    let raw = match first_parent(repo, hash)? {
+        Some(p) => run_git(Some(repo), &["diff", "--no-color", &p, hash, "--", path])?,
+        None => run_git(Some(repo), &["show", "--format=", "--no-color", hash, "--", path])?,
+    };
+    Ok(raw.trim_start_matches('\n').to_string())
+}
+
+fn rollback_commit_file_in(repo: &Path, hash: &str, path: &str) -> Result<(), String> {
+    let patch = commit_patch(repo, hash, path)?;
+    if patch.trim().is_empty() { return Err("该提交中此文件没有差异".to_string()); }
+    run_git_stdin(repo, &["apply", "-R", "--recount", "--whitespace=nowarn"], patch.as_bytes())
+        .map_err(|e| format!("工作区文件与这次提交不一致（可能已被改动过），无法回滚：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rollback_commit_file(hash: String, path: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    rollback_commit_file_in(&repo, &hash, &path)
+}
+
+fn rollback_commit_hunk_in(repo: &Path, hash: &str, path: &str, header_line: &str) -> Result<(), String> {
+    let diff = commit_patch(repo, hash, path)?;
+    let patch = hunk_patch(&diff, header_line, "找不到要回滚的区块，请刷新差异后重试")?;
+    run_git_stdin(repo, &["apply", "-R", "--recount", "--whitespace=nowarn"], patch.as_bytes())
+        .map_err(|e| format!("无法回滚区块：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rollback_commit_hunk(hash: String, path: String, header: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    rollback_commit_hunk_in(&repo, &hash, &path, &header)
+}
+
+fn escape_ignore_pattern(path: &str) -> String {
+    let mut out = String::new();
+    for ch in path.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']' | '\\') { out.push('\\'); }
+        out.push(ch);
+    }
+    if out.ends_with(' ') {
+        out.pop();
+        out.push_str("\\ ");
+    }
+    out
+}
+
+fn ignore_in(repo: &Path, paths: &[String]) -> Result<usize, String> {
+    if paths.is_empty() { return Ok(0); }
+    let file = repo.join(".gitignore");
+    let mut content = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut seen: std::collections::HashSet<String> = content.lines().map(|l| l.trim().to_string()).collect();
+    let mut added = 0;
+    for path in paths {
+        let norm = path.replace('\\', "/");
+        let norm = norm.trim_start_matches("./").trim_start_matches('/');
+        if norm.is_empty() { continue; }
+        let pattern = format!("/{}", escape_ignore_pattern(norm));
+        if seen.contains(&pattern) { continue; }
+        if !content.is_empty() && !content.ends_with('\n') { content.push('\n'); }
+        content.push_str(&pattern);
+        content.push('\n');
+        seen.insert(pattern);
+        added += 1;
+    }
+    if added > 0 {
+        std::fs::write(&file, content).map_err(|e| format!("无法写入 .gitignore：{e}"))?;
+    }
+    Ok(added)
+}
+
+#[tauri::command]
+pub fn ignore_paths(paths: Vec<String>, state: tauri::State<AppState>) -> Result<usize, String> {
+    let repo = repo_path(&state)?;
+    ignore_in(&repo, &paths)
+}
+
+fn stop_tracking_in(repo: &Path, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() { return Ok(()); }
+    let mut args = vec!["rm", "--cached", "-f", "--"];
+    for p in paths { args.push(p.as_str()); }
+    run_git(Some(repo), &args)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_tracking(paths: Vec<String>, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    stop_tracking_in(&repo, &paths)
+}
+
+fn remove_in(repo: &Path, paths: &[String]) -> Result<(), String> {
+    let mut tracked = Vec::new();
+    let mut untracked = Vec::new();
+    for p in paths {
+        if run_git(Some(repo), &["ls-files", "--error-unmatch", "--", p]).is_ok() {
+            tracked.push(p.as_str());
+        } else {
+            untracked.push(p.as_str());
+        }
+    }
+    if !tracked.is_empty() {
+        let mut args = vec!["rm", "-f", "--"];
+        args.extend(tracked);
+        run_git(Some(repo), &args)?;
+    }
+    for p in untracked {
+        let full = repo.join(p);
+        if full.is_file() || full.is_symlink() {
+            std::fs::remove_file(&full).map_err(|e| format!("无法删除 {p}：{e}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_paths(paths: Vec<String>, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    remove_in(&repo, &paths)
+}
+
+fn reset_in(repo: &Path, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() { return Ok(()); }
+    let mut args = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
+    for p in paths { args.push(p.as_str()); }
+    run_git(Some(repo), &args)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reset_paths(paths: Vec<String>, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    reset_in(&repo, &paths)
 }
 
 #[tauri::command]
 pub fn commit(message: String, amend: bool, state: tauri::State<AppState>) -> Result<String, String> {
     let repo = repo_path(&state)?;
     if message.trim().is_empty() { return Err("提交信息不能为空".to_string()); }
+    if amend {
+        let has_head = run_git(Some(&repo), &["rev-parse", "--verify", "HEAD"]).is_ok();
+        if !has_head { return Err("当前仓库还没有提交，无法更改上一次提交".to_string()); }
+    }
     let mut args = vec!["commit", "-m", &message];
     if amend { args.push("--amend"); }
     run_git(Some(&repo), &args)?;
@@ -324,8 +645,26 @@ pub fn commit(message: String, amend: bool, state: tauri::State<AppState>) -> Re
 #[tauri::command]
 pub fn head_message(state: tauri::State<AppState>) -> Result<String, String> {
     let repo = repo_path(&state)?;
-    let out = run_git(Some(&repo), &["log", "-1", "--pretty=format:%B"])?;
+    let out = run_git(Some(&repo), &["log", "-1", "--pretty=format:%B"])
+        .map_err(|_| "当前仓库还没有提交，无法更改上一次提交".to_string())?;
     Ok(out.trim_end().to_string())
+}
+
+fn reset_last_commit(repo: &Path) -> Result<String, String> {
+    let head = run_git(Some(repo), &["rev-parse", "--short", "HEAD"])
+        .map_err(|_| "没有可撤销的上一次提交".to_string())?;
+    let parents = run_git(Some(repo), &["rev-list", "--parents", "-n", "1", "HEAD"])?;
+    if parents.split_whitespace().count() < 2 {
+        return Err("没有可撤销的上一次提交".to_string());
+    }
+    run_git(Some(repo), &["reset", "--soft", "HEAD~1"])?;
+    Ok(head.trim().to_string())
+}
+
+#[tauri::command]
+pub fn undo_last_commit(state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    reset_last_commit(&repo)
 }
 
 #[derive(Serialize)]
@@ -370,6 +709,13 @@ pub fn stashes(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
 #[tauri::command]
 pub async fn fetch(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let repo = repo_path(&state)?;
+    run_git_net_async(Some(repo), vec!["fetch".into(), "--all".into(), "--prune".into()], NET_TIMEOUT_SECS).await
+}
+
+#[tauri::command]
+pub async fn fetch_repo(path: String) -> Result<String, String> {
+    let repo = PathBuf::from(&path);
+    if !repo.is_dir() { return Err("不是文件夹".to_string()); }
     run_git_net_async(Some(repo), vec!["fetch".into(), "--all".into(), "--prune".into()], NET_TIMEOUT_SECS).await
 }
 
@@ -532,7 +878,7 @@ pub async fn repo_badges(paths: Vec<String>) -> Result<Vec<RepoBadges>, String> 
         for p in paths {
             let repo = PathBuf::from(&p);
             if !repo.is_dir() { continue; }
-            let Ok(out) = run_git(Some(&repo), &["status", "--porcelain=v2", "--branch"]) else { continue; };
+            let Ok(out) = run_git(Some(&repo), &["status", "--porcelain=v2", "--branch", "--untracked-files=all"]) else { continue; };
             let (changes, ahead, behind) = parse_badges(&out);
             list.push(RepoBadges { path: p, changes, ahead, behind });
         }
@@ -697,6 +1043,22 @@ mod tests {
         assert_eq!(s.branch, "main");
         assert!(s.changes >= 2);
         assert!(!s.merging);
+        assert!(!s.has_remote);
+        run_git(Some(&dir), &["remote", "add", "origin", "https://example.com/demo.git"]).unwrap();
+        assert!(summarize(&dir).unwrap().has_remote);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summarize_reports_branch_for_unborn_repo() {
+        let dir = std::env::temp_dir().join(format!("gitdesk-test-unborn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run_git(Some(&dir), &["init", "-b", "main"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "draft\n").unwrap();
+        let s = summarize(&dir).unwrap();
+        assert_eq!(s.branch, "main");
+        assert_eq!(s.changes, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -848,6 +1210,248 @@ mod tests {
         let out = run_git(Some(&dir), &["status", "--porcelain"]).unwrap();
         assert!(out.contains("说明.md"), "中文路径应原样输出，实际：{out}");
         assert!(!out.contains("\\350"), "不应出现八进制转义");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unstage_works_before_first_commit() {
+        let dir = std::env::temp_dir().join(format!("gitdesk-test-unstage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run_git(Some(&dir), &["init", "-b", "main"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "draft\n").unwrap();
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        unstage_in(&dir, &["a.txt".into()]).unwrap();
+        let entries = read_status(&dir).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].x, entries[0].y), ('?', '?'), "取消暂存后应回到未跟踪");
+        assert!(dir.join("a.txt").exists(), "取消暂存不应删除本地文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_lists_files_inside_untracked_directories() {
+        let dir = temp_repo("untracked-dir");
+        std::fs::create_dir_all(dir.join("css")).unwrap();
+        std::fs::write(dir.join("css/a.css"), "body{}\n").unwrap();
+        std::fs::write(dir.join("css/b.css"), "p{}\n").unwrap();
+        let entries = read_status(&dir).unwrap();
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&"css/a.css"), "应展开未跟踪目录，实际：{paths:?}");
+        assert!(paths.contains(&"css/b.css"));
+        assert!(!paths.contains(&"css/"), "不应返回折叠的目录条目");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_last_commit_soft_resets_and_keeps_staged() {
+        let dir = temp_repo("undo");
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let hash = reset_last_commit(&dir).unwrap();
+        assert!(!hash.trim().is_empty());
+        let subject = run_git(Some(&dir), &["log", "-1", "--pretty=format:%s"]).unwrap();
+        assert_eq!(subject.trim(), "init: first");
+        let staged = run_git(Some(&dir), &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.contains("a.txt"), "撤销后改动应保留在暂存区：{staged}");
+        let err = reset_last_commit(&dir).unwrap_err();
+        assert!(err.contains("没有可撤销的上一次提交"), "根提交不可撤销：{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignore_directory_writes_trailing_slash_pattern() {
+        let dir = temp_repo("ignore-dir");
+        std::fs::create_dir_all(dir.join("build/sub")).unwrap();
+        std::fs::write(dir.join("build/sub/out.js"), "x\n").unwrap();
+        assert_eq!(ignore_in(&dir, &["build/".into()]).unwrap(), 1);
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.contains("/build/\n"), "目录应写入带尾斜杠的规则：{gi}");
+        let entries = read_status(&dir).unwrap();
+        assert!(entries.iter().all(|e| !e.path.starts_with("build/")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignore_appends_patterns_and_dedupes() {
+        let dir = temp_repo("ignore");
+        std::fs::write(dir.join("draft 1.txt"), "x\n").unwrap();
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        std::fs::write(dir.join("tmp/a[1].txt"), "x\n").unwrap();
+        let n = ignore_in(&dir, &["draft 1.txt".into(), "tmp/a[1].txt".into()]).unwrap();
+        assert_eq!(n, 2);
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.contains("/draft 1.txt"), "保留文件名空格：{gi}");
+        assert!(gi.contains("/tmp/a\\[1\\].txt"), "转义通配字符：{gi}");
+        assert_eq!(ignore_in(&dir, &["draft 1.txt".into()]).unwrap(), 0);
+        let status = read_status(&dir).unwrap();
+        assert!(status.iter().all(|e| e.path != "draft 1.txt" && e.path != "tmp/a[1].txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_tracking_keeps_working_file() {
+        let dir = temp_repo("stoptrack");
+        stop_tracking_in(&dir, &["a.txt".into()]).unwrap();
+        assert!(dir.join("a.txt").exists(), "停止追踪不应删除本地文件");
+        assert!(run_git(Some(&dir), &["ls-files", "--error-unmatch", "--", "a.txt"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_deletes_tracked_and_untracked_files() {
+        let dir = temp_repo("remove");
+        std::fs::write(dir.join("u.txt"), "u\n").unwrap();
+        remove_in(&dir, &["a.txt".into(), "u.txt".into()]).unwrap();
+        assert!(!dir.join("a.txt").exists());
+        assert!(!dir.join("u.txt").exists());
+        let status = read_status(&dir).unwrap();
+        assert!(status.iter().any(|e| e.path == "a.txt" && e.x == 'D'));
+        assert!(status.iter().all(|e| e.path != "u.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_restores_tracked_file_to_head() {
+        let dir = temp_repo("reset");
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        reset_in(&dir, &["a.txt".into()]).unwrap();
+        let content = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        assert_eq!(content, "hello\n");
+        let status = read_status(&dir).unwrap();
+        assert!(status.iter().all(|e| e.path != "a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn show_file_at_commit_writes_commit_version() {
+        let dir = temp_repo("showfile");
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let hash = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        let out = file_at_commit_to_temp(&dir, hash.trim(), "a.txt").unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "hello\nworld\n");
+        let _ = std::fs::remove_file(&out);
+        assert!(file_at_commit_to_temp(&dir, hash.trim(), "missing.txt").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discard_hunk_reverts_only_selected_hunk() {
+        let dir = temp_repo("discardhunk");
+        let orig: String = (1..=20).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(dir.join("c.txt"), &orig).unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "add c"]).unwrap();
+        let edited = orig.replace("line2\n", "LINE2\n").replace("line18\n", "LINE18\n");
+        std::fs::write(dir.join("c.txt"), &edited).unwrap();
+        let diff = run_git(Some(&dir), &["diff", "--no-color", "--", "c.txt"]).unwrap();
+        let (_, hunks) = split_diff_hunks(&diff);
+        assert_eq!(hunks.len(), 2);
+        let first = hunks[0].lines().next().unwrap().trim_end_matches('\r').to_string();
+        discard_hunk_in(&dir, "c.txt", &first, false).unwrap();
+        let now = std::fs::read_to_string(dir.join("c.txt")).unwrap();
+        assert!(now.contains("line2\n") && !now.contains("LINE2"), "第一区块应被放弃：{now}");
+        assert!(now.contains("LINE18\n"), "第二区块应保留：{now}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_and_unstage_hunk_touch_only_that_hunk() {
+        let dir = temp_repo("stagehunk");
+        let orig: String = (1..=20).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(dir.join("c.txt"), &orig).unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "add c"]).unwrap();
+        let edited = orig.replace("line2\n", "LINE2\n").replace("line18\n", "LINE18\n");
+        std::fs::write(dir.join("c.txt"), &edited).unwrap();
+        let diff = run_git(Some(&dir), &["diff", "--no-color", "--", "c.txt"]).unwrap();
+        let (_, hunks) = split_diff_hunks(&diff);
+        let first = hunks[0].lines().next().unwrap().trim_end_matches('\r').to_string();
+        stage_hunk_in(&dir, "c.txt", &first).unwrap();
+        let cached = run_git(Some(&dir), &["diff", "--cached", "--no-color", "--", "c.txt"]).unwrap();
+        assert!(cached.contains("+LINE2") && !cached.contains("LINE18"), "只应暂存第一区块：{cached}");
+        let work = run_git(Some(&dir), &["diff", "--no-color", "--", "c.txt"]).unwrap();
+        assert!(work.contains("+LINE18") && !work.contains("LINE2"), "第二区块留在工作区：{work}");
+        unstage_hunk_in(&dir, "c.txt", &first).unwrap();
+        let cached = run_git(Some(&dir), &["diff", "--cached", "--no-color", "--", "c.txt"]).unwrap();
+        assert!(cached.trim().is_empty(), "取消暂存后不应有已暂存改动：{cached}");
+        let now = std::fs::read_to_string(dir.join("c.txt")).unwrap();
+        assert!(now.contains("LINE2\n") && now.contains("LINE18\n"), "工作区改动应保留：{now}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discard_staged_hunk_clears_index_and_worktree() {
+        let dir = temp_repo("discardstagedhunk");
+        let orig: String = (1..=20).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(dir.join("c.txt"), &orig).unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "add c"]).unwrap();
+        let edited = orig.replace("line2\n", "LINE2\n").replace("line18\n", "LINE18\n");
+        std::fs::write(dir.join("c.txt"), &edited).unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        let diff = run_git(Some(&dir), &["diff", "--cached", "--no-color", "--", "c.txt"]).unwrap();
+        let (_, hunks) = split_diff_hunks(&diff);
+        let first = hunks[0].lines().next().unwrap().trim_end_matches('\r').to_string();
+        discard_hunk_in(&dir, "c.txt", &first, true).unwrap();
+        let now = std::fs::read_to_string(dir.join("c.txt")).unwrap();
+        assert!(now.contains("line2\n") && !now.contains("LINE2"), "第一区块应同时从工作区撤回：{now}");
+        assert!(now.contains("LINE18\n"), "第二区块应保留：{now}");
+        let cached = run_git(Some(&dir), &["diff", "--cached", "--no-color", "--", "c.txt"]).unwrap();
+        assert!(cached.contains("+LINE18") && !cached.contains("LINE2"), "第一区块也应从暂存区撤回：{cached}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discard_file_discards_unstaged_and_staged_changes() {
+        let dir = temp_repo("discardfile");
+        // 暂存 a.txt 的修改后再改动工作区：未暂存放弃只丢工作区改动，已暂存放弃恢复到 HEAD
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\nstaged\ndirty\n").unwrap();
+        discard_file_in(&dir, "a.txt", false).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\nworld\n");
+        discard_file_in(&dir, "a.txt", true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_commit_file_and_hunk_reverse_into_worktree() {
+        let dir = temp_repo("rollbackcommit");
+        let orig: String = (1..=20).map(|i| format!("line{i}\n")).collect();
+        std::fs::write(dir.join("c.txt"), &orig).unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "add c"]).unwrap();
+        let edited = orig.replace("line2\n", "LINE2\n").replace("line18\n", "LINE18\n");
+        std::fs::write(dir.join("c.txt"), &edited).unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "edit c"]).unwrap();
+        let hash = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        let hash = hash.trim().to_string();
+        let diff = commit_patch(&dir, &hash, "c.txt").unwrap();
+        let (_, hunks) = split_diff_hunks(&diff);
+        assert_eq!(hunks.len(), 2);
+        let first = hunks[0].lines().next().unwrap().trim_end_matches('\r').to_string();
+        rollback_commit_hunk_in(&dir, &hash, "c.txt", &first).unwrap();
+        let now = std::fs::read_to_string(dir.join("c.txt")).unwrap();
+        assert!(now.contains("line2\n") && !now.contains("LINE2"), "回滚区块应还原第一区块：{now}");
+        assert!(now.contains("LINE18\n"), "第二区块应保留：{now}");
+        // 提交历史不应被改写
+        let head = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(head.trim(), hash);
+        std::fs::write(dir.join("c.txt"), edited.as_str()).unwrap();
+        rollback_commit_file_in(&dir, &hash, "c.txt").unwrap();
+        let now = std::fs::read_to_string(dir.join("c.txt")).unwrap();
+        assert_eq!(now, orig, "回滚文件应把整个提交的改动反向应用：{now}");
+        // 新增该文件的提交：回滚会把工作区文件删掉
+        let add_commit = run_git(Some(&dir), &["rev-parse", "HEAD~1"]).unwrap();
+        std::fs::write(dir.join("c.txt"), orig.as_str()).unwrap();
+        rollback_commit_file_in(&dir, add_commit.trim(), "c.txt").unwrap();
+        assert!(!dir.join("c.txt").exists());
+        let root = run_git(Some(&dir), &["rev-list", "--max-parents=0", "HEAD"]).unwrap();
+        let root_patch = commit_patch(&dir, root.trim(), "a.txt").unwrap();
+        assert!(root_patch.contains("+hello"), "根提交的 patch 应可读取：{root_patch}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

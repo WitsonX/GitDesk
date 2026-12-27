@@ -58,6 +58,7 @@ export function parseDiff(text) {
   let oldLine = 0;
   let newLine = 0;
   for (const raw of text.split("\n")) {
+    if (!raw) continue;
     if (raw.startsWith("diff --git") || raw.startsWith("index ") || raw.startsWith("--- ") || raw.startsWith("+++ ") || raw.startsWith("new file") || raw.startsWith("deleted file") || raw.startsWith("similarity") || raw.startsWith("rename ")) {
       continue;
     }

@@ -1,5 +1,5 @@
 <template>
-  <div class="history">
+  <div class="history" tabindex="-1" @pointerdown="focusSelf">
     <div class="pane-head">
       <span class="tab active">历史</span>
       <span class="meta">{{ store.repo ? store.repo.branch : "" }} · 共 {{ store.commits.length }} 次提交</span>
@@ -46,6 +46,12 @@ export default {
   data() {
     return { store, rowH: ROW_H };
   },
+  mounted() {
+    window.addEventListener("keydown", this.onGlobalKey);
+  },
+  beforeUnmount() {
+    window.removeEventListener("keydown", this.onGlobalKey);
+  },
   computed: {
     graph() { return layoutGraph(this.store.commits); },
     svgWidth() { return Math.max(74, this.graph.maxLane * 18 + 40); },
@@ -63,6 +69,33 @@ export default {
     clearCommit,
     laneColor,
     laneX(lane) { return 20 + lane * 18; },
+    focusSelf(e) {
+      const t = e.target;
+      if (t && t.closest && t.closest("input, textarea, select, button, [contenteditable]")) return;
+      this.$el.focus({ preventScroll: true });
+    },
+    moveSel(delta) {
+      const hashes = [null, ...this.graph.commits.map((c) => c.hash)];
+      const cur = hashes.indexOf(this.store.selectedCommit);
+      const next = cur < 0
+        ? 0
+        : Math.max(0, Math.min(hashes.length - 1, cur + delta));
+      if (next === cur) return;
+      if (hashes[next] === null) clearCommit();
+      else selectCommit(hashes[next]);
+      this.$nextTick(() => {
+        const el = this.$el.querySelector(".crow.selected");
+        if (el) el.scrollIntoView({ block: "nearest" });
+      });
+    },
+    onGlobalKey(e) {
+      if (document.activeElement !== this.$el) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        this.moveSel(e.key === "ArrowDown" ? 1 : -1);
+      }
+    },
     relDate(raw) { return relativeDate(raw); },
     async copyHash(hash) {
       try {

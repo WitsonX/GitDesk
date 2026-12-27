@@ -40,6 +40,8 @@ export const store = reactive({
   commitDiff: "",
   commitPath: null,
   busy: false,
+  netOp: null,
+  checkingRepos: {},
   error: "",
   commitTrigger: 0,
   pendingInit: null,
@@ -89,6 +91,7 @@ function fail(e) {
 }
 
 export async function openRepo(path) {
+  let ok = false;
   try {
     store.busy = true;
     store.repo = await invoke("open_repo", { path });
@@ -97,8 +100,76 @@ export async function openRepo(path) {
     store.diff = "";
     clearCommit();
     await refreshAll();
+    ok = true;
     return true;
-  } catch (e) { fail(e); return false; } finally { store.busy = false; }
+  } catch (e) { fail(e); return false; } finally {
+    store.busy = false;
+    if (ok && store.repo) scheduleAutoFetch(store.repo.path);
+    else if (!ok) clearTimeout(autoFetchTimer);
+  }
+}
+
+const AUTO_FETCH_MS = 10 * 60 * 1000;
+const AUTO_FETCH_DELAY = 10000;
+const AUTO_FETCH_KEY = "gitdesk.autoFetchAt";
+const autoFetching = new Set();
+let autoFetchTimer = null;
+
+function readFetchAt() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTO_FETCH_KEY)) || {};
+    const now = Date.now();
+    const out = new Map();
+    for (const k of Object.keys(raw)) {
+      if (typeof raw[k] === "number" && now - raw[k] < AUTO_FETCH_MS) out.set(k, raw[k]);
+    }
+    return out;
+  } catch { return new Map(); }
+}
+
+const autoFetchAt = readFetchAt();
+
+function saveFetchAt() {
+  const now = Date.now();
+  const obj = {};
+  for (const [k, t] of autoFetchAt) {
+    if (now - t < AUTO_FETCH_MS) obj[k] = t;
+    else autoFetchAt.delete(k);
+  }
+  try { localStorage.setItem(AUTO_FETCH_KEY, JSON.stringify(obj)); } catch { /* 存储不可用时忽略 */ }
+}
+
+function scheduleAutoFetch(path) {
+  clearTimeout(autoFetchTimer);
+  const key = normPath(path);
+  autoFetchTimer = setTimeout(() => {
+    autoFetchTimer = null;
+    if (!store.repo || normPath(store.repo.path) !== key) return;
+    autoFetchRemote(path);
+  }, AUTO_FETCH_DELAY);
+}
+
+async function autoFetchRemote(path) {
+  const key = normPath(path);
+  if (autoFetching.has(key)) return;
+  if (Date.now() - (autoFetchAt.get(key) || 0) < AUTO_FETCH_MS) return;
+  autoFetchAt.set(key, Date.now());
+  saveFetchAt();
+  autoFetching.add(key);
+  store.checkingRepos[key] = true;
+  try {
+    await invoke("fetch_repo", { path });
+  } catch { /* 后台自动检查失败时静默，不弹登录框也不打断操作 */ }
+  finally {
+    delete store.checkingRepos[key];
+    autoFetching.delete(key);
+    if (store.repo && normPath(store.repo.path) === key) await refreshSummary();
+    else scheduleBadges();
+  }
+}
+
+export function isRepoChecking(path) {
+  return !!(path && store.checkingRepos[normPath(path)]);
 }
 
 export function badgePaths() {
@@ -179,7 +250,7 @@ export function selectedCommitInfo() {
 }
 
 export async function selectCommit(hash) {
-  if (store.selectedCommit === hash) { clearCommit(); return; }
+  if (store.selectedCommit === hash) return;
   store.selectedCommit = hash;
   store.commitPath = null;
   store.commitDiff = "";
@@ -194,6 +265,11 @@ export async function selectCommitFile(path) {
   try {
     store.commitDiff = await invoke("commit_diff", { hash: store.selectedCommit, path });
   } catch (e) { fail(e); store.commitDiff = ""; }
+}
+
+export async function showFileAtCommit(hash, path) {
+  try { return await invoke("show_file_at_commit", { hash, path }); }
+  catch (e) { fail(e); return null; }
 }
 
 export async function stage(paths) {
@@ -212,8 +288,83 @@ export async function unstage(paths) {
   } catch (e) { fail(e); }
 }
 
+export async function ignorePaths(paths) {
+  const n = await invoke("ignore_paths", { paths });
+  await refreshAll();
+  return n;
+}
+
+export async function stopTracking(paths) {
+  await invoke("stop_tracking", { paths });
+  await refreshAll();
+}
+
+export async function removePaths(paths) {
+  await invoke("remove_paths", { paths });
+  await refreshAll();
+}
+
+export async function resetPaths(paths) {
+  await invoke("reset_paths", { paths });
+  await refreshAll();
+}
+
+export async function discardFile(path, staged) {
+  await invoke("discard_file", { path, staged });
+  await refreshAll();
+}
+
+export async function stageHunk(path, header) {
+  await invoke("stage_hunk", { path, header });
+  await refreshAll();
+}
+
+export async function unstageHunk(path, header) {
+  await invoke("unstage_hunk", { path, header });
+  await refreshAll();
+}
+
+export async function discardHunk(path, header, staged) {
+  await invoke("discard_hunk", { path, header, staged });
+  await refreshAll();
+}
+
+export async function rollbackCommitFile(hash, path) {
+  await invoke("rollback_commit_file", { hash, path });
+  await refreshAll();
+}
+
+export async function rollbackCommitHunk(hash, path, header) {
+  await invoke("rollback_commit_hunk", { hash, path, header });
+  await refreshAll();
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
 export async function doCommit(message, amend) {
   const hash = await invoke("commit", { message, amend });
+  await refreshAll();
+  return hash;
+}
+
+export async function undoLastCommit() {
+  const hash = await invoke("undo_last_commit");
   await refreshAll();
   return hash;
 }
