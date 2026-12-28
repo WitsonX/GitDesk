@@ -1,7 +1,21 @@
 <template>
   <div class="toolbar" data-tauri-drag-region="deep">
     <div class="brand">
-      <div class="logo">G</div>
+      <svg class="logo" viewBox="100 100 824 824" aria-hidden="true">
+        <defs>
+          <linearGradient id="brandLogoBg" x1="0" y1="0" x2="0.8" y2="1">
+            <stop offset="0" stop-color="#ffffff" />
+            <stop offset="0.6" stop-color="#f1f6ff" />
+            <stop offset="1" stop-color="#dbe8fd" />
+          </linearGradient>
+        </defs>
+        <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#brandLogoBg)" stroke="#94a3b8" stroke-opacity="0.5" stroke-width="12" />
+        <path d="M424 300 L424 724" stroke="#2563eb" stroke-width="56" stroke-linecap="round" fill="none" />
+        <path d="M424 596 C424 510 604 548 604 440 L604 340" stroke="#f59e0b" stroke-width="56" stroke-linecap="round" fill="none" />
+        <circle cx="424" cy="300" r="64" fill="#2563eb" /><circle cx="424" cy="300" r="26" fill="#ffffff" />
+        <circle cx="424" cy="724" r="64" fill="#2563eb" /><circle cx="424" cy="724" r="26" fill="#ffffff" />
+        <circle cx="604" cy="340" r="64" fill="#f59e0b" /><circle cx="604" cy="340" r="26" fill="#ffffff" />
+      </svg>
       <span class="name">GitDesk</span>
     </div>
     <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '检查远端（Fetch，抓取）\n当前仓库未配置远端' : '检查远端（Fetch，抓取）\n获取远端最新提交，不改动本地'" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="run('fetch', '检查远端完成')">
@@ -10,7 +24,7 @@
         <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
       </span>检查远端
     </button>
-    <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '拉取（Pull）\n当前仓库未配置远端' : '拉取（Pull）\n从远端获取最新提交并合并到当前分支'" :class="{ primary: store.repo && store.repo.behind }" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="run('pull', '拉取完成')">
+    <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '拉取（Pull）\n当前仓库未配置远端' : store.repo && store.repo.detached ? '拉取（Pull）\n当前为分离 HEAD，将先切回对应的本地分支再拉取' : '拉取（Pull）\n从远端获取最新提交并合并到当前分支'" :class="{ primary: store.repo && store.repo.behind }" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="run('pull', '拉取完成')">
       <span class="ico" :class="{ pulling: store.netOp === 'pull' }"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></span>拉取
       <span class="count" v-if="store.repo && store.repo.behind">{{ store.repo.behind }}</span>
     </button>
@@ -38,27 +52,106 @@
     </button>
     <div class="spacer"></div>
     <span class="busy-flag" v-if="store.busy">处理中…</span>
-    <div class="search">
-      <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-      <input placeholder="搜索提交 / 分支 / 文件" />
+    <div class="search-wrap" ref="searchWrap">
+      <div class="search" :class="{ disabled: !store.repo }">
+        <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+        <input ref="searchInput" v-model="q" :disabled="!store.repo" placeholder="搜索提交 / 分支 / 文件"
+               @focus="onSearchFocus" @keydown.down.prevent="moveActive(1)" @keydown.up.prevent="moveActive(-1)"
+               @keydown.enter.prevent="runActive" @keydown.esc.stop="onEsc" />
+        <span v-if="q" class="search-x" @mousedown.prevent @click="clearQ">✕</span>
+      </div>
+      <div v-if="searchOpen" class="search-drop" @mousedown.prevent>
+        <template v-for="sec in sections" :key="sec.key">
+          <template v-if="sec.items.length">
+            <div class="sd-head"><span>{{ sec.title }}</span><span v-if="sec.key === 'commit' && sec.items.length > 1" class="sd-show-all" @click="showAllCommits">全部 {{ sec.items.length }} 个放入历史列表</span></div>
+            <div v-for="entry in sec.items" :key="sec.key + ':' + entry.key" class="sd-item"
+                 :class="{ active: entry.key === activeKey }" @mouseenter="setActiveKey(entry.key)" @click="pickItem(sec.key, entry)">
+              <template v-if="sec.key === 'commit'">
+                <div class="sd-line1"><span class="sd-hash">{{ entry.c.short }}</span><span class="sd-subj">{{ entry.c.subject }}</span></div>
+                <div class="sd-line2">{{ entry.c.author }} · {{ relDate(entry.c.date) }}</div>
+              </template>
+              <template v-else-if="sec.key === 'branch'">
+                <div class="sd-line1"><span class="sd-btag">{{ entry.b.kind === 'remote' ? '远程' : '分支' }}</span><span class="sd-subj">{{ entry.b.name }}</span></div>
+              </template>
+              <template v-else>
+                <div class="sd-line1"><span class="sd-subj">{{ fileName(entry.path) }}</span></div>
+                <div class="sd-line2">{{ entry.path }}</div>
+              </template>
+            </div>
+          </template>
+        </template>
+        <div v-if="!flatEntries.length" class="sd-empty">{{ searching ? "搜索中…" : "没有匹配的提交、分支或文件" }}</div>
+      </div>
     </div>
   </div>
 </template>
 
 <script>
-import { store, isRepoChecking, doFetch, doPull, doPush } from "../store.js";
+import { invoke } from "@tauri-apps/api/core";
+import { store, isRepoChecking, doFetch, doPull, doPush, setHistoryFilter, revealCommit, showCommits } from "../store.js";
+import { relativeDate } from "../gitutil.js";
 
 export default {
   name: "AppToolbar",
   inject: ["toast"],
   emits: ["open-clone", "open-settings"],
   data() {
-    return { store };
+    return { store, q: "", searchOpen: false, searching: false, commitResults: [], fileResults: [], activeIdx: 0 };
   },
   computed: {
     checking() {
       return isRepoChecking(this.store.repo && this.store.repo.path);
     },
+    branchMatches() {
+      const k = this.q.trim().toLowerCase();
+      if (!k) return [];
+      const list = this.store.branches.filter((b) => b.name && b.name.toLowerCase().includes(k));
+      list.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "local" ? -1 : 1));
+      return list.slice(0, 12);
+    },
+    sections() {
+      return [
+        { key: "commit", title: "提交", items: this.commitResults.map((c) => ({ key: "c:" + c.hash, c })) },
+        { key: "branch", title: "分支", items: this.branchMatches.map((b) => ({ key: "b:" + b.kind + ":" + b.name, b })) },
+        { key: "file", title: "文件", items: this.fileResults.map((p) => ({ key: "f:" + p, path: p })) },
+      ];
+    },
+    flatEntries() {
+      const out = [];
+      for (const s of this.sections) for (const item of s.items) out.push({ sec: s.key, entry: item });
+      return out;
+    },
+    activeKey() {
+      const e = this.flatEntries[this.activeIdx];
+      return e ? e.entry.key : "";
+    },
+  },
+  watch: {
+    q(val) {
+      clearTimeout(this._deb);
+      if (!this.store.repo || !val.trim()) {
+        this._seq = (this._seq || 0) + 1;
+        this.commitResults = [];
+        this.fileResults = [];
+        this.searching = false;
+        this.searchOpen = false;
+        return;
+      }
+      this.searchOpen = true;
+      this.searching = true;
+      this.activeIdx = 0;
+      this._deb = setTimeout(() => this.runSearch(val.trim()), 180);
+    },
+    "store.repo.path"(val, old) {
+      if (val !== old) this.resetSearch();
+    },
+  },
+  mounted() {
+    document.addEventListener("mousedown", this.onDocMouseDown);
+  },
+  beforeUnmount() {
+    clearTimeout(this._deb);
+    document.removeEventListener("mousedown", this.onDocMouseDown);
   },
   methods: {
     async run(kind, okMsg) {
@@ -72,6 +165,102 @@ export default {
       } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; this.store.netOp = null; }
     },
     demo(action) { this.toast(action); },
+    relDate(raw) { return relativeDate(raw); },
+    fileName(p) { const i = p.lastIndexOf("/"); return i < 0 ? p : p.slice(i + 1); },
+    onDocMouseDown(e) {
+      if (this.searchOpen && this.$refs.searchWrap && !this.$refs.searchWrap.contains(e.target)) this.searchOpen = false;
+    },
+    onSearchFocus() {
+      if (this.q.trim() && this.store.repo) {
+        this.searchOpen = true;
+        if (!this.commitResults.length && !this.fileResults.length) this.runSearch(this.q.trim());
+      }
+    },
+    onEsc() {
+      if (this.searchOpen) this.searchOpen = false;
+      else if (this.$refs.searchInput) this.$refs.searchInput.blur();
+    },
+    clearQ() {
+      this.q = "";
+      if (this.$refs.searchInput) this.$refs.searchInput.focus();
+    },
+    resetSearch() {
+      clearTimeout(this._deb);
+      this._seq = (this._seq || 0) + 1;
+      this.q = "";
+      this.searchOpen = false;
+      this.searching = false;
+      this.commitResults = [];
+      this.fileResults = [];
+      this.activeIdx = 0;
+    },
+    setActiveKey(key) {
+      const i = this.flatEntries.findIndex((e) => e.entry.key === key);
+      if (i >= 0) this.activeIdx = i;
+    },
+    async runSearch(query) {
+      if (!this.store.repo) return;
+      const seq = (this._seq = (this._seq || 0) + 1);
+      try {
+        const r = await invoke("search_repo", { query });
+        if (seq !== this._seq) return;
+        this.commitResults = (r && r.commits) || [];
+        this.fileResults = (r && r.files) || [];
+      } catch (e) {
+        if (seq !== this._seq) return;
+        this.commitResults = [];
+        this.fileResults = [];
+        this.toast(String(e));
+      } finally {
+        if (seq === this._seq) this.searching = false;
+      }
+    },
+    moveActive(d) {
+      if (!this.searchOpen) { if (this.q.trim()) this.onSearchFocus(); return; }
+      const n = this.flatEntries.length;
+      if (!n) return;
+      this.activeIdx = (this.activeIdx + d + n) % n;
+      this.$nextTick(() => {
+        const el = this.$el.querySelector(".search-drop .sd-item.active");
+        if (el) el.scrollIntoView({ block: "nearest" });
+      });
+    },
+    runActive() {
+      if (!this.searchOpen) { if (this.q.trim()) this.onSearchFocus(); return; }
+      const e = this.flatEntries[this.activeIdx] || this.flatEntries[0];
+      if (e) this.pickItem(e.sec, e.entry);
+    },
+    blurSearch() {
+      this.searchOpen = false;
+      if (this.$refs.searchInput) this.$refs.searchInput.blur();
+    },
+    async showAllCommits() {
+      const hashes = this.commitResults.map((c) => c.hash);
+      if (!hashes.length) return;
+      this.blurSearch();
+      await showCommits(hashes);
+      this.toast("已在历史列表显示这 " + hashes.length + " 个提交（左上角可清除）");
+    },
+    async pickItem(sec, entry) {
+      if (sec === "commit") {
+        this.blurSearch();
+        const ok = await revealCommit(entry.c.hash);
+        if (ok) {
+          this.$nextTick(() => setTimeout(() => {
+            const el = document.querySelector(".crow.selected");
+            if (el) el.scrollIntoView({ block: "center" });
+          }, 60));
+        }
+      } else if (sec === "branch") {
+        this.blurSearch();
+        await setHistoryFilter({ scope: (entry.b.kind === "remote" ? "remote:" : "branch:") + entry.b.name, file: null });
+        this.toast("历史已筛选分支：" + entry.b.name);
+      } else {
+        this.blurSearch();
+        await setHistoryFilter({ file: entry.path, scope: "all" });
+        this.toast("正在查看文件提交历史：" + entry.path);
+      }
+    },
   },
 };
 </script>

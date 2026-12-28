@@ -8,7 +8,7 @@ import { loadFolders, saveFolders } from "./repofolders.js";
 
 const groupState = loadGroups();
 
-const DISPLAY_DEFAULTS = { icon: true, branch: true, changes: true, ahead: true, behind: true };
+const DISPLAY_DEFAULTS = { icon: true, branch: true, changes: true, ahead: true, behind: true, repoEditor: false, folderEditor: false };
 function readDisplay() {
   try {
     const v = JSON.parse(localStorage.getItem("gitdesk.display")) || {};
@@ -19,7 +19,7 @@ function readDisplay() {
 }
 
 const HISTORY_KEY = "gitdesk.historyFilter";
-const HISTORY_DEFAULTS = { scope: "all", showRemotes: true, order: "topo" };
+const HISTORY_DEFAULTS = { scope: "all", showRemotes: true, order: "topo", file: null, hashes: null };
 function readHistoryFilter() {
   try {
     const v = JSON.parse(localStorage.getItem(HISTORY_KEY)) || {};
@@ -27,6 +27,8 @@ function readHistoryFilter() {
       scope: typeof v.scope === "string" && v.scope ? v.scope : HISTORY_DEFAULTS.scope,
       showRemotes: v.showRemotes === undefined ? HISTORY_DEFAULTS.showRemotes : !!v.showRemotes,
       order: v.order === "date" ? "date" : "topo",
+      file: typeof v.file === "string" && v.file ? v.file : null,
+      hashes: Array.isArray(v.hashes) && v.hashes.length ? v.hashes.filter((h) => typeof h === "string").slice(0, 100) : null,
     };
   } catch { return { ...HISTORY_DEFAULTS }; }
 }
@@ -39,6 +41,9 @@ export const store = reactive({
   order: groupState.order,
   colors: groupState.colors,
   aliases: groupState.aliases,
+  folded: groupState.folded,
+  foldOpen: groupState.foldOpen,
+  pullingRepos: {},
   folders: loadFolders(),
   folderScans: {},
   entries: [],
@@ -78,6 +83,9 @@ function scopeForRepo() {
   if (s.startsWith("branch:")) {
     const name = s.slice(7);
     if (!store.branches.some((b) => b.kind === "local" && b.name === name)) s = "all";
+  } else if (s.startsWith("remote:")) {
+    const name = s.slice(7);
+    if (!store.branches.some((b) => b.kind === "remote" && b.name === name)) s = "all";
   }
   if (s !== store.historyFilter.scope) {
     store.historyFilter.scope = s;
@@ -102,6 +110,8 @@ function fetchLogPage(skip) {
     scope: scopeForRepo(),
     showRemotes: store.historyFilter.showRemotes,
     order: store.historyFilter.order,
+    file: store.historyFilter.file || null,
+    hashes: store.historyFilter.hashes || null,
   });
 }
 
@@ -114,7 +124,7 @@ export async function refreshLog() {
     if (gen !== logGen) return;
     store.commits = page.commits;
     store.commitsHasMore = page.commits.length >= LOG_PAGE;
-    store.commitsCurLine = page.curLineExists;
+    store.commitsCurLine = (store.historyFilter.file || store.historyFilter.hashes) ? false : page.curLineExists;
   } catch (e) { if (gen === logGen) fail(e); }
 }
 
@@ -127,9 +137,48 @@ export async function loadMoreCommits() {
     if (gen !== logGen) return;
     store.commits = [...store.commits, ...page.commits];
     store.commitsHasMore = page.commits.length >= LOG_PAGE;
-    store.commitsCurLine = page.curLineExists;
+    store.commitsCurLine = (store.historyFilter.file || store.historyFilter.hashes) ? false : page.curLineExists;
   } catch (e) { if (gen === logGen) fail(e); }
   finally { if (gen === logGen) store.commitsLoading = false; }
+}
+
+export async function showCommits(hashes) {
+  if (!store.repo || !hashes || !hashes.length) return;
+  await setHistoryFilter({ hashes: [...new Set(hashes)].slice(0, 100), file: null });
+  clearCommit();
+}
+
+export async function revealCommit(hash) {
+  if (!store.repo || !hash) return false;
+  const gen = ++logGen;
+  store.commitsLoading = true;
+  try {
+    store.historyFilter = { ...store.historyFilter, file: null, hashes: null, scope: "all", showRemotes: true };
+    saveHistoryFilter();
+    const first = await fetchLogPage(0);
+    if (gen !== logGen) return false;
+    let commits = first.commits.slice();
+    store.commitsCurLine = first.curLineExists;
+    let hasMore = commits.length >= LOG_PAGE;
+    let guard = 0;
+    while (!commits.some((c) => c.hash === hash) && hasMore && guard < 25) {
+      const page = await fetchLogPage(commits.length);
+      if (gen !== logGen) return false;
+      commits = commits.concat(page.commits);
+      hasMore = page.commits.length >= LOG_PAGE;
+      guard++;
+    }
+    store.commits = commits;
+    store.commitsHasMore = hasMore;
+    store.selectedCommit = null;
+    await selectCommit(hash);
+    return true;
+  } catch (e) {
+    if (gen === logGen) fail(e);
+    return false;
+  } finally {
+    if (gen === logGen) store.commitsLoading = false;
+  }
 }
 
 export function toggleDisplay(key) {
@@ -567,10 +616,37 @@ export async function doFetch() { return netOp(() => invoke("fetch")); }
 export async function doPull() { return netOp(() => invoke("pull")); }
 export async function doPush() { return netOp(() => invoke("push")); }
 
+export function isRepoPulling(path) {
+  return !!(path && store.pullingRepos[normPath(path)]);
+}
+
 export async function pullRepos(paths) {
-  const results = await invoke("pull_repos", { paths });
-  if (store.repo) await refreshAll();
-  else scheduleBadges();
+  const list = [...new Set(paths.filter(Boolean))];
+  const results = new Array(list.length);
+  let idx = 0;
+  async function worker() {
+    while (idx < list.length) {
+      const i = idx++;
+      const p = list[i];
+      const key = normPath(p);
+      store.pullingRepos[key] = true;
+      try {
+        const r = await invoke("pull_repos", { paths: [p] });
+        results[i] = (r && r[0]) || { path: p, ok: false, error: "拉取失败" };
+      } catch (e) {
+        results[i] = { path: p, ok: false, error: String(e) };
+      } finally {
+        delete store.pullingRepos[key];
+      }
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, list.length) }, () => worker()));
+  } finally {
+    for (const p of list) delete store.pullingRepos[normPath(p)];
+    if (store.repo) await refreshAll();
+    else scheduleBadges();
+  }
   return results;
 }
 
@@ -681,7 +757,47 @@ function persistGroups() {
     order: store.order,
     colors: store.colors,
     aliases: store.aliases,
+    folded: store.folded,
+    foldOpen: store.foldOpen,
   });
+}
+
+export function isTokenFolded(token) {
+  return store.folded.includes(token);
+}
+
+export function foldToken(token) {
+  if (!token || store.folded.includes(token)) return;
+  store.folded.push(token);
+  persistGroups();
+}
+
+export function unfoldToken(token) {
+  const next = store.folded.filter((t) => t !== token);
+  if (next.length === store.folded.length) return;
+  store.folded = next;
+  persistGroups();
+}
+
+export function isRepoFolded(path) {
+  return isTokenFolded(rToken(path));
+}
+
+export function foldRepo(path) {
+  if (path) foldToken(rToken(path));
+}
+
+export function unfoldRepo(path) {
+  unfoldToken(rToken(path));
+}
+
+export function setFoldBoxOpen(open) {
+  store.foldOpen = !!open;
+  persistGroups();
+}
+
+export function toggleFoldBox() {
+  setFoldBoxOpen(!store.foldOpen);
 }
 
 export function treeTokens(parentId) {
@@ -812,6 +928,7 @@ export function deleteFolder(id) {
     delete store.aliases[p];
     delete store.colors[rToken(p)];
   }
+  store.folded = store.folded.filter((t) => t !== fToken(id) && !(t.startsWith("r:") && kids.has(t.slice(2))));
   if (active) { clearCurrentRepo(); dropLastRepo(active); }
   store.repos = recentRepos();
   persistGroups();
@@ -858,6 +975,7 @@ export function deleteGroup(id) {
   store.order[pkey(parent)] = list;
   delete store.order[id];
   delete store.colors[gToken(id)];
+  store.folded = store.folded.filter((t) => t !== gToken(id));
   store.groups.forEach((x) => { if (x.parentId === id) x.parentId = parent; });
   for (const p of Object.keys(store.membership)) {
     if (store.membership[p] === id) {
@@ -911,6 +1029,7 @@ export function forgetRepo(path) {
   delete store.membership[path];
   delete store.aliases[path];
   delete store.colors[rToken(path)];
+  store.folded = store.folded.filter((t) => t !== rToken(path));
   const active = store.repo && normPath(store.repo.path) === normPath(path);
   store.repos = recentRepos();
   persistGroups();

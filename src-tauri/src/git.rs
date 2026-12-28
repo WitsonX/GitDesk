@@ -100,6 +100,9 @@ fn friendly_net_error(stderr: &str) -> String {
     if lower.contains("already exists and is not an empty directory") {
         return "目标路径已存在且不是空文件夹：请换一个新路径，或选择空文件夹".to_string();
     }
+    if s.contains("You are not currently on a branch") {
+        return "当前处于分离 HEAD（不在任何分支上），请先切换到本地分支后再拉取".to_string();
+    }
     if lower.contains("could not resolve host")
         || lower.contains("failed to connect")
         || lower.contains("couldn't connect to server")
@@ -167,6 +170,7 @@ pub struct RepoSummary {
     pub changes: usize,
     pub merging: bool,
     pub has_remote: bool,
+    pub detached: bool,
 }
 
 fn summarize(repo: &Path) -> Result<RepoSummary, String> {
@@ -182,16 +186,21 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
             .trim()
             .to_string(),
     };
-    let branch = if branch == "HEAD" { "分离 HEAD".to_string() } else { branch };
+    let detached = branch == "HEAD";
+    let branch = if detached { "分离 HEAD".to_string() } else { branch };
 
-    let (ahead, behind) = match run_git(Some(top_path), &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
-        Ok(s) => {
-            let mut it = s.split_whitespace();
-            let b = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-            let a = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-            (a, b)
+    let (ahead, behind) = if branch == "分离 HEAD" {
+        detached_ab(top_path)
+    } else {
+        match run_git(Some(top_path), &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
+            Ok(s) => {
+                let mut it = s.split_whitespace();
+                let b = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let a = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                (a, b)
+            }
+            Err(_) => (0, 0),
         }
-        Err(_) => (0, 0),
     };
 
     let status = run_git(Some(top_path), &["status", "--porcelain", "--untracked-files=all"])?;
@@ -201,7 +210,7 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
 
-    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging, has_remote })
+    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging, has_remote, detached })
 }
 
 #[tauri::command]
@@ -259,6 +268,8 @@ pub struct CommitInfo {
     pub refs: String,
     #[serde(rename = "curLine")]
     pub cur_line: bool,
+    #[serde(rename = "remoteOnly")]
+    pub remote_only: bool,
 }
 
 #[derive(Serialize)]
@@ -292,6 +303,16 @@ fn push_log_scope_args<'a>(repo: &Path, scope: &'a str, show_remotes: bool, args
         }
         "current" | "head" => {
             args.push("HEAD");
+        }
+        name if name.starts_with("remote:") => {
+            let rn = name.trim_start_matches("remote:").trim();
+            let full = format!("refs/remotes/{rn}");
+            let valid = !rn.is_empty() && run_git(Some(repo), &["check-ref-format", &full]).is_ok();
+            let exists = valid && run_git(Some(repo), &["show-ref", "--verify", "--quiet", &full]).is_ok();
+            if !exists {
+                return Err(format!("远程分支「{rn}」不存在"));
+            }
+            args.push(rn);
         }
         name => {
             let n2 = name.trim();
@@ -354,30 +375,60 @@ fn cur_line(repo: &Path, scope: &str, show_remotes: bool, order: &str) -> Result
 }
 
 fn read_log_from(repo: &Path, skip: u32, limit: u32, scope: &str, show_remotes: bool, order: &str) -> Result<LogPage, String> {
+    read_log_filtered(repo, skip, limit, scope, show_remotes, order, None, None)
+}
+
+fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, show_remotes: bool, order: &str, file: Option<&'a str>, hashes: Option<&'a [String]>) -> Result<LogPage, String> {
     let n = limit.to_string();
     let sk = skip.to_string();
     let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
     let pretty = format!("--pretty=format:{fmt}");
     let mut args: Vec<&str> = vec!["log"];
-    push_log_scope_args(repo, scope, show_remotes, &mut args)?;
-    if order == "date" {
-        args.push("--date-order");
+    let use_hashes = hashes.map(|hs| !hs.is_empty()).unwrap_or(false);
+    if use_hashes {
+        args.push("--no-walk=unsorted");
     } else {
-        args.push("--topo-order");
+        push_log_scope_args(repo, scope, show_remotes, &mut args)?;
+        if order == "date" {
+            args.push("--date-order");
+        } else {
+            args.push("--topo-order");
+        }
     }
-    if skip > 0 {
-        args.push("--skip");
-        args.push(&sk);
+    // git log 带 -n/--skip 会关闭 --no-walk 退化成遍历祖先，指定哈希集合时不能传
+    if !use_hashes {
+        if skip > 0 {
+            args.push("--skip");
+            args.push(&sk);
+        }
+        args.push("-n");
+        args.push(&n);
     }
-    args.push("-n");
-    args.push(&n);
     args.push(&pretty);
+    if use_hashes {
+        for h in hashes.unwrap() {
+            if h.is_empty() || h.len() > 64 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("提交号格式不合法".to_string());
+            }
+            args.push(h.as_str());
+        }
+    } else if let Some(fp) = file {
+        if fp.is_empty() || fp.starts_with(':') || fp.contains('\0') {
+            return Err("文件路径不合法".to_string());
+        }
+        args.push("--");
+        args.push(fp);
+    }
     let out = match run_git(Some(repo), &args) {
         Ok(out) => out,
         Err(e) if is_empty_repo_error(&e) => return Ok(LogPage { commits: Vec::new(), cur_line_exists: false }),
         Err(e) => return Err(e),
     };
-    let (cur, cur_line_exists) = cur_line(repo, scope, show_remotes, order).unwrap_or_default();
+    let (cur, cur_line_exists) = if file.is_some() || use_hashes {
+        (HashSet::new(), false)
+    } else {
+        cur_line(repo, scope, show_remotes, order).unwrap_or_default()
+    };
     let mut commits = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split('\u{1f}').collect();
@@ -391,7 +442,24 @@ fn read_log_from(repo: &Path, skip: u32, limit: u32, scope: &str, show_remotes: 
             parents: f[5].split_whitespace().map(|s| s.to_string()).collect(),
             refs: f[6].to_string(),
             cur_line: cur.contains(f[0]),
+            remote_only: false,
         });
+    }
+    // 远端已有但尚未拉取到任何本地分支（且不是 HEAD）的提交，供前端淡色显示
+    if !commits.is_empty() {
+        let unpulled: HashSet<String> = {
+            let mut rargs: Vec<&str> = vec!["rev-list"];
+            for c in &commits {
+                rargs.push(&c.hash);
+            }
+            rargs.push("--not");
+            rargs.push("--branches");
+            rargs.push("HEAD");
+            run_git(Some(repo), &rargs).unwrap_or_default().lines().map(str::to_string).collect()
+        };
+        for c in &mut commits {
+            c.remote_only = unpulled.contains(&c.hash);
+        }
     }
     Ok(LogPage { commits, cur_line_exists })
 }
@@ -403,13 +471,154 @@ pub fn repo_log(
     scope: Option<String>,
     show_remotes: Option<bool>,
     order: Option<String>,
+    file: Option<String>,
+    hashes: Option<Vec<String>>,
     state: tauri::State<AppState>,
 ) -> Result<LogPage, String> {
     let repo = repo_path(&state)?;
     let scope = scope.unwrap_or_else(|| "all".to_string());
     let show_remotes = show_remotes.unwrap_or(true);
     let order = order.unwrap_or_else(|| "topo".to_string());
-    read_log_from(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order)
+    read_log_filtered(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order, file.as_deref(), hashes.as_deref())
+}
+
+#[derive(Serialize)]
+pub struct SearchResults {
+    pub commits: Vec<CommitInfo>,
+    pub files: Vec<String>,
+}
+
+fn parse_search_commits(out: &str) -> Vec<CommitInfo> {
+    let mut v = Vec::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\u{1f}').collect();
+        if f.len() < 7 { continue; }
+        v.push(CommitInfo {
+            hash: f[0].to_string(),
+            short: f[1].to_string(),
+            author: f[2].to_string(),
+            date: f[3].to_string(),
+            subject: f[4].to_string(),
+            parents: f[5].split_whitespace().map(|s| s.to_string()).collect(),
+            refs: f[6].to_string(),
+            cur_line: false,
+            remote_only: false,
+        });
+    }
+    v
+}
+
+fn resolve_mentioned_commits(repo: &Path, q: &str) -> Vec<CommitInfo> {
+    let mut found: Vec<CommitInfo> = Vec::new();
+    let pretty = "--pretty=format:%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
+    // 从任意文字里提取多个提交号（哈希前缀），一次 cat-file 批量校验并按提及顺序取出
+    let mut cands: Vec<String> = Vec::new();
+    for tok in q.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let low = tok.to_lowercase();
+        if low.len() >= 5 && low.len() <= 40 && low.chars().all(|c| c.is_ascii_hexdigit()) && !cands.contains(&low) {
+            cands.push(low);
+            if cands.len() >= 60 { break; }
+        }
+    }
+    if !cands.is_empty() {
+        let mut stdin_data = String::new();
+        for c in &cands { stdin_data.push_str(c); stdin_data.push_str("^{commit}\n"); }
+        if let Ok(out) = run_git_stdin(&repo, &["cat-file", "--batch-check=%(objectname) %(objecttype)"], stdin_data.as_bytes()) {
+            let mut resolved: Vec<String> = Vec::new();
+            for line in out.lines() {
+                let mut it = line.split_whitespace();
+                let h = it.next().unwrap_or("");
+                let kind = it.next().unwrap_or("");
+                if kind == "commit" && h.len() == 40 && !resolved.iter().any(|x| x == h) {
+                    resolved.push(h.to_string());
+                    if resolved.len() >= 50 { break; }
+                }
+            }
+            if !resolved.is_empty() {
+                let mut args: Vec<&str> = vec!["log", "--no-walk=unsorted", &pretty];
+                for h in &resolved { args.push(h.as_str()); }
+                if let Ok(out) = run_git(Some(&repo), &args) {
+                    let parsed = parse_search_commits(&out);
+                    for h in &resolved {
+                        if let Some(c) = parsed.iter().find(|c| &c.hash == h) {
+                            commits_push_unique(&mut found, c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn commits_push_unique(list: &mut Vec<CommitInfo>, c: &CommitInfo) {
+    if !list.iter().any(|x| x.hash == c.hash) { list.push(CommitInfo {
+        hash: c.hash.clone(), short: c.short.clone(), author: c.author.clone(), date: c.date.clone(),
+        subject: c.subject.clone(), parents: c.parents.clone(), refs: c.refs.clone(),
+        cur_line: c.cur_line, remote_only: c.remote_only,
+    }); }
+}
+
+#[tauri::command]
+pub fn search_repo(query: String, state: tauri::State<AppState>) -> Result<SearchResults, String> {
+    let repo = repo_path(&state)?;
+    Ok(search_repo_in(&repo, query.trim()))
+}
+
+fn search_repo_in(repo: &Path, q: &str) -> SearchResults {
+    if q.is_empty() || q.contains('\0') || q.len() > 300 {
+        return SearchResults { commits: Vec::new(), files: Vec::new() };
+    }
+    let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
+    let pretty = format!("--pretty=format:{fmt}");
+    let mut commits: Vec<CommitInfo> = resolve_mentioned_commits(repo, q);
+    if commits.is_empty() {
+        let grep = format!("--grep={q}");
+        if let Ok(out) = run_git(Some(repo), &["log", "--all", "--topo-order", "-i", "-F", &grep, "-n", "20", &pretty]) {
+            commits.extend(parse_search_commits(&out));
+        }
+        let mut escaped = String::new();
+        for ch in q.chars() {
+            if ".*+?()|[]{}\\^$".contains(ch) { escaped.push('\\'); }
+            escaped.push(ch);
+        }
+        let author_arg = format!("--author={escaped}");
+        if let Ok(out) = run_git(Some(repo), &["log", "--all", "--topo-order", "-i", &author_arg, "-n", "10", &pretty]) {
+            for c in parse_search_commits(&out) {
+                if commits.len() >= 20 { break; }
+                commits_push_unique(&mut commits, &c);
+            }
+        }
+        let lower = q.to_lowercase();
+        if lower.len() >= 4 && lower.len() <= 40 && lower.chars().all(|c| c.is_ascii_hexdigit()) {
+            let spec = format!("{lower}^{{commit}}");
+            if let Ok(h) = run_git(Some(repo), &["rev-parse", "--verify", "--quiet", &spec]) {
+                let full = h.trim().to_string();
+                if !full.is_empty() && !commits.iter().any(|c| c.hash == full) {
+                    if let Ok(out) = run_git(Some(repo), &["log", "-n", "1", &full, &pretty]) {
+                        commits.extend(parse_search_commits(&out));
+                    }
+                }
+            }
+        }
+    }
+    if commits.len() > 50 { commits.truncate(50); }
+
+    let ql = q.to_lowercase();
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(bytes) = run_git_bytes(repo, &["ls-files", "-co", "--exclude-standard", "-z"]) {
+        let s = String::from_utf8_lossy(&bytes);
+        let mut matched: Vec<&str> = s.split('\0').filter(|p| !p.is_empty() && p.to_lowercase().contains(&ql)).collect();
+        matched.sort_by(|a, b| {
+            let an = a.rsplit('/').next().unwrap_or(a).to_lowercase();
+            let bn = b.rsplit('/').next().unwrap_or(b).to_lowercase();
+            let am = an.contains(&ql);
+            let bm = bn.contains(&ql);
+            bm.cmp(&am).then(a.len().cmp(&b.len())).then_with(|| a.cmp(b))
+        });
+        files = matched.into_iter().take(20).map(|s| s.to_string()).collect();
+    }
+    SearchResults { commits, files }
 }
 
 #[tauri::command]
@@ -1042,10 +1251,26 @@ pub async fn fetch_repo(path: String) -> Result<String, String> {
     run_git_net_async(Some(repo), vec!["fetch".into(), "--all".into(), "--prune".into()], NET_TIMEOUT_SECS).await
 }
 
+fn pull_local(repo: &Path, reattach: bool) -> Result<String, String> {
+    if is_detached(repo) {
+        if !reattach {
+            return Err("当前处于分离 HEAD，请先切换到本地分支后再拉取".to_string());
+        }
+        let Some((branch, _)) = detached_tracking_branch(repo) else {
+            return Err("当前处于分离 HEAD，且当前提交不属于任何本地分支，请先手动切换到分支后再拉取".to_string());
+        };
+        // HEAD 与该分支指向同一提交，切回分支不改动工作区文件
+        run_git(Some(repo), &["checkout", &branch]).map_err(|e| format!("切回分支 {branch} 失败：{e}"))?;
+    }
+    run_git_net(Some(repo), &["pull"], NET_TIMEOUT_SECS)
+}
+
 #[tauri::command]
 pub async fn pull(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let repo = repo_path(&state)?;
-    run_git_net_async(Some(repo), vec!["pull".into()], NET_TIMEOUT_SECS).await
+    tauri::async_runtime::spawn_blocking(move || pull_local(&repo, true))
+        .await
+        .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1241,6 +1466,35 @@ fn parse_badges(out: &str) -> (u32, u32, u32) {
     (changes, ahead, behind)
 }
 
+// 分离 HEAD 没有上游：找指在 HEAD 同一提交且配置了上游的本地分支，用它的上游算领先/落后（Sourcetree 同款）
+fn is_detached(repo: &Path) -> bool {
+    run_git(Some(repo), &["symbolic-ref", "-q", "HEAD"]).is_err()
+}
+
+fn detached_tracking_branch(repo: &Path) -> Option<(String, String)> {
+    let out = run_git(Some(repo), &["branch", "--points-at", "HEAD", "--format=%(refname:short)%09%(upstream:short)"]).ok()?;
+    for line in out.lines() {
+        let (name, up) = line.split_once('\t').unwrap_or((line, ""));
+        let (name, up) = (name.trim(), up.trim());
+        if !name.is_empty() && !up.is_empty() {
+            return Some((name.to_string(), up.to_string()));
+        }
+    }
+    None
+}
+
+fn detached_ab(repo: &Path) -> (u32, u32) {
+    if let Some((_, up)) = detached_tracking_branch(repo) {
+        if let Ok(s) = run_git(Some(repo), &["rev-list", "--left-right", "--count", &format!("{up}...HEAD")]) {
+            let mut it = s.split_whitespace();
+            let b = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let a = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            return (a, b);
+        }
+    }
+    (0, 0)
+}
+
 #[tauri::command]
 pub async fn repo_badges(paths: Vec<String>) -> Result<Vec<RepoBadges>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1249,7 +1503,12 @@ pub async fn repo_badges(paths: Vec<String>) -> Result<Vec<RepoBadges>, String> 
             let repo = PathBuf::from(&p);
             if !repo.is_dir() { continue; }
             let Ok(out) = run_git(Some(&repo), &["status", "--porcelain=v2", "--branch", "--untracked-files=all"]) else { continue; };
-            let (changes, ahead, behind) = parse_badges(&out);
+            let (changes, mut ahead, mut behind) = parse_badges(&out);
+            if out.lines().any(|l| l == "# branch.head (detached)") {
+                let (a, b) = detached_ab(&repo);
+                ahead = a;
+                behind = b;
+            }
             let has_remote = run_git(Some(&repo), &["remote"]).map(|s| !s.trim().is_empty()).unwrap_or(false);
             list.push(RepoBadges { path: p, changes, ahead, behind, has_remote });
         }
@@ -1327,8 +1586,10 @@ fn pull_repo_path(p: &str) -> PullResult {
     if !repo.is_dir() {
         return PullResult { path: p.to_string(), ok: false, error: "目录不存在".to_string() };
     }
-    match run_git_net(Some(&repo), &["pull"], NET_TIMEOUT_SECS) {
-        Ok(_) => PullResult { path: p.to_string(), ok: true, error: String::new() },
+    if is_detached(&repo) {
+        return PullResult { path: p.to_string(), ok: false, error: "当前处于分离 HEAD，请先切换到本地分支后再拉取".to_string() };
+    }
+    match run_git_net(Some(&repo), &["pull"], NET_TIMEOUT_SECS) {        Ok(_) => PullResult { path: p.to_string(), ok: true, error: String::new() },
         Err(e) => PullResult { path: p.to_string(), ok: false, error: e },
     }
 }
@@ -1380,6 +1641,79 @@ mod tests {
         assert!(out.contains("M  a.txt") || out.contains(" M a.txt"));
         assert!(out.contains("A  b.txt"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_head_blocks_pull_and_translates_error() {
+        let dir = temp_repo("detached-pull");
+        assert!(!is_detached(&dir));
+        run_git(Some(&dir), &["checkout", "--detach"]).unwrap();
+        assert!(is_detached(&dir));
+        assert!(summarize(&dir).unwrap().detached);
+        let pr = pull_repo_path(&dir.to_string_lossy());
+        assert!(!pr.ok);
+        assert!(pr.error.contains("分离 HEAD"), "实际：{}", pr.error);
+        let msg = friendly_net_error("You are not currently on a branch. Please specify which branch you want to merge with.");
+        assert!(msg.contains("分离 HEAD"), "实际：{msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_only_marks_unpulled_commits() {
+        let dir = temp_repo("remote-only");
+        let bare = std::env::temp_dir().join(format!("gitdesk-test-{}-ro-bare", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        std::fs::create_dir_all(&bare).unwrap();
+        run_git(Some(&bare), &["init", "--bare"]).unwrap();
+        let bare_str = bare.to_string_lossy().to_string();
+        run_git(Some(&dir), &["remote", "add", "origin", &bare_str]).unwrap();
+        run_git(Some(&dir), &["push", "-u", "origin", "main"]).unwrap();
+
+        std::fs::write(dir.join("c2.txt"), "c2\n").unwrap();
+        run_git(Some(&dir), &["add", "c2.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "remote-ahead"]).unwrap();
+        run_git(Some(&dir), &["push", "origin", "main"]).unwrap();
+        run_git(Some(&dir), &["reset", "--hard", "HEAD~1"]).unwrap();
+
+        let page = read_log_from(&dir, 0, 10, "all", true, "topo").unwrap();
+        let ahead = page.commits.iter().find(|c| c.subject == "remote-ahead").unwrap();
+        assert!(ahead.remote_only);
+        let local = page.commits.iter().find(|c| c.subject != "remote-ahead").unwrap();
+        assert!(!local.remote_only);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn detached_pull_reattaches_branch_and_pulls() {
+        let dir = temp_repo("detach-pull-src");
+        let bare = std::env::temp_dir().join(format!("gitdesk-test-{}-bare", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        std::fs::create_dir_all(&bare).unwrap();
+        run_git(Some(&bare), &["init", "--bare"]).unwrap();
+        let bare_str = bare.to_string_lossy().to_string();
+        run_git(Some(&dir), &["remote", "add", "origin", &bare_str]).unwrap();
+        run_git(Some(&dir), &["push", "-u", "origin", "main"]).unwrap();
+
+        run_git(Some(&dir), &["checkout", "-b", "adv"]).unwrap();
+        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+        run_git(Some(&dir), &["add", "c.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "advance"]).unwrap();
+        run_git(Some(&dir), &["push", "origin", "adv:main"]).unwrap();
+        run_git(Some(&dir), &["checkout", "main"]).unwrap();
+        run_git(Some(&dir), &["checkout", "--detach"]).unwrap();
+        run_git(Some(&dir), &["fetch", "origin"]).unwrap();
+        assert!(is_detached(&dir));
+        assert_eq!(summarize(&dir).unwrap().behind, 1);
+
+        pull_local(&dir, true).unwrap();
+        assert!(!is_detached(&dir));
+        assert_eq!(summarize(&dir).unwrap().branch, "main");
+        assert_eq!(summarize(&dir).unwrap().behind, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bare);
     }
 
     #[test]
@@ -2036,6 +2370,62 @@ mod tests {
         assert_eq!(page2[0].subject, "init: first", "第二页应是剩余的最旧提交");
         assert!(!page1.iter().any(|c| c.hash == page2[0].hash));
         assert!(read_log(&dir, 50, "nope", true, "topo").err().unwrap().contains("不存在"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_log_filters_by_file_and_remote_scope() {
+        let dir = temp_repo("logfilefilter");
+        std::fs::write(dir.join("only-a.txt"), "a\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "touch only-a"]).unwrap();
+        std::fs::write(dir.join("only-b.txt"), "b\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "touch only-b"]).unwrap();
+        let page = read_log_filtered(&dir, 0, 50, "all", true, "topo", Some("only-a.txt"), None).unwrap();
+        assert_eq!(page.commits.len(), 1, "文件过滤只返回改动过该文件的提交");
+        assert_eq!(page.commits[0].subject, "touch only-a");
+        assert!(!page.cur_line_exists);
+        let remote = read_log_filtered(&dir, 0, 50, "all", true, "topo", None, None).unwrap();
+        let full_hash = remote.commits[0].hash.clone();
+        run_git(Some(&dir), &["update-ref", "refs/remotes/origin/feat", &full_hash]).unwrap();
+        let rp = read_log_filtered(&dir, 0, 50, "remote:origin/feat", true, "topo", None, None).unwrap();
+        assert_eq!(rp.commits.len(), 3);
+        assert!(read_log_filtered(&dir, 0, 50, "remote:origin/nope", true, "topo", None, None).is_err());
+        assert!(read_log_filtered(&dir, 0, 50, "all", true, "topo", Some(":bad"), None).is_err());
+        let hs: Vec<String> = remote.commits.iter().take(2).map(|c| c.hash.clone()).collect();
+        let set_p = read_log_filtered(&dir, 0, 50, "all", true, "topo", None, Some(&hs)).unwrap();
+        assert_eq!(set_p.commits.len(), 2, "指定哈希集合时只返回这几个提交");
+        let short_a = &hs[1][..7];
+        let short_b = &hs[0][..7];
+        let sentence = format!("把 {} 合并进来，另外 cherry-pick {}（顺便忽略 2026 和 {}）", short_a, short_b, short_a);
+        let mentioned = resolve_mentioned_commits(&dir, &sentence);
+        assert_eq!(mentioned.len(), 2, "一句话里的多个短提交号应全部解析且去重");
+        assert_eq!(mentioned[0].hash, hs[1], "结果顺序应按文字提及顺序");
+        assert_eq!(mentioned[1].hash, hs[0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_repo_in_finds_subject_author_and_files() {
+        let dir = temp_repo("searchrepo");
+        std::fs::write(dir.join("menu.rs"), "fn m() {}\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "操作优化，待提交和已提交文件右键操作"]).unwrap();
+        std::fs::write(dir.join("menu.rs"), "fn m2() {}\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "提交历史筛选分页与提交右键操作"]).unwrap();
+
+        let r = search_repo_in(&dir, "右键操作");
+        assert_eq!(r.commits.len(), 2, "中文关键词应命中提交说明");
+
+        let by_author = search_repo_in(&dir, "Tester");
+        assert!(by_author.commits.len() >= 3, "作者名搜索也应返回提交");
+
+        let by_file = search_repo_in(&dir, "menu.rs");
+        assert!(by_file.files.iter().any(|f| f == "menu.rs"));
+
+        assert!(search_repo_in(&dir, "绝不存在的词zzz").commits.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
