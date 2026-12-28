@@ -20,6 +20,14 @@
               <input type="checkbox" id="s2" v-model="prefs.confirmClose" />
               <div class="txt"><label for="s2">关闭前确认未提交变更</label><div class="d">有未提交文件时弹出确认，避免误关丢失现场</div></div>
             </div>
+            <div class="set-row">
+              <div class="txt">编辑器<div class="d">仓库与目录右键「在 … 中打开」使用的编辑器</div></div>
+              <select class="select" v-model="prefs.editor"><option v-for="e in editorOptions" :key="e.id" :value="e.id">{{ e.label }}</option></select>
+            </div>
+            <div v-if="prefs.editor === 'custom'" class="set-row">
+              <div class="txt">自定义编辑器命令<div class="d">应用名（如 Nova）或命令行；{path} 代表路径，省略则自动追加</div></div>
+              <input class="input mono" style="width: 260px" v-model="prefs.editorCustom" placeholder="如 Nova 或 code -r {path}" />
+            </div>
           </div>
 
           <div class="set-group" id="g-appearance">
@@ -70,8 +78,10 @@
 </template>
 
 <script>
+import { EDITOR_PRESETS } from "../store.js";
+
 const KEY = "gitdesk.prefs";
-const DEFAULTS = { restore: true, confirmClose: true, theme: "light", monoFont: "SF Mono", defaultBranch: "main", pullStrategy: "merge" };
+const DEFAULTS = { restore: true, confirmClose: true, editor: "vscode", editorCustom: "", theme: "light", monoFont: "SF Mono", defaultBranch: "main", pullStrategy: "merge" };
 
 export default {
   name: "SettingsDialog",
@@ -81,6 +91,7 @@ export default {
     try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { saved = {}; }
     return {
       active: "g-general",
+      editorOptions: EDITOR_PRESETS,
       groups: [
         { id: "g-general", label: "通用" },
         { id: "g-appearance", label: "外观" },

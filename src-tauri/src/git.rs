@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -181,6 +182,7 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
             .trim()
             .to_string(),
     };
+    let branch = if branch == "HEAD" { "分离 HEAD".to_string() } else { branch };
 
     let (ahead, behind) = match run_git(Some(top_path), &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
         Ok(s) => {
@@ -255,6 +257,15 @@ pub struct CommitInfo {
     pub subject: String,
     pub parents: Vec<String>,
     pub refs: String,
+    #[serde(rename = "curLine")]
+    pub cur_line: bool,
+}
+
+#[derive(Serialize)]
+pub struct LogPage {
+    pub commits: Vec<CommitInfo>,
+    #[serde(rename = "curLineExists")]
+    pub cur_line_exists: bool,
 }
 
 fn is_empty_repo_error(s: &str) -> bool {
@@ -264,14 +275,109 @@ fn is_empty_repo_error(s: &str) -> bool {
         || l.contains("unknown revision or path not in the working tree")
 }
 
-fn read_log(repo: &Path, limit: u32) -> Result<Vec<CommitInfo>, String> {
+#[cfg(test)]
+fn read_log(repo: &Path, limit: u32, scope: &str, show_remotes: bool, order: &str) -> Result<Vec<CommitInfo>, String> {
+    Ok(read_log_from(repo, 0, limit, scope, show_remotes, order)?.commits)
+}
+
+fn push_log_scope_args<'a>(repo: &Path, scope: &'a str, show_remotes: bool, args: &mut Vec<&'a str>) -> Result<(), String> {
+    match scope {
+        "all" | "" => {
+            if show_remotes {
+                args.push("--all");
+            } else {
+                args.push("--branches");
+                args.push("HEAD");
+            }
+        }
+        "current" | "head" => {
+            args.push("HEAD");
+        }
+        name => {
+            let n2 = name.trim();
+            let n2 = n2.strip_prefix("branch:").unwrap_or(n2);
+            let valid = run_git(Some(repo), &["check-ref-format", &format!("refs/heads/{n2}")]).is_ok();
+            let exists = valid && run_git(Some(repo), &["show-ref", "--verify", "--quiet", &format!("refs/heads/{n2}")]).is_ok();
+            if !exists {
+                return Err(format!("分支「{n2}」不存在"));
+            }
+            args.push(n2);
+        }
+    }
+    Ok(())
+}
+
+// 当前分支(HEAD)线：从 HEAD 沿第一父走，直到并入最新提交的第一父主线为止。
+// 返回 (该线成员哈希集合, 该线是否出现在当前范围内)。与 skip 无关，保证分页间稳定。
+fn cur_line(repo: &Path, scope: &str, show_remotes: bool, order: &str) -> Result<(HashSet<String>, bool), String> {
+    let head_out = match run_git(Some(repo), &["rev-list", "--first-parent", "HEAD"]) {
+        Ok(o) => o,
+        Err(_) => return Ok((HashSet::new(), false)),
+    };
+    let head_chain: Vec<String> = head_out.lines().map(|s| s.to_string()).collect();
+    if head_chain.is_empty() {
+        return Ok((HashSet::new(), false));
+    }
+    let head_tip = head_chain[0].clone();
+    let mut aargs: Vec<&str> = vec!["log"];
+    push_log_scope_args(repo, scope, show_remotes, &mut aargs)?;
+    aargs.push(if order == "date" { "--date-order" } else { "--topo-order" });
+    aargs.push("-n");
+    aargs.push("1");
+    aargs.push("--format=%H");
+    let main_chain: HashSet<String> = match run_git(Some(repo), &aargs).ok() {
+        Some(out) if !out.trim().is_empty() => {
+            let anchor = out.trim().to_string();
+            run_git(Some(repo), &["rev-list", "--first-parent", &anchor])
+                .map(|o| o.lines().map(|s| s.to_string()).collect())
+                .unwrap_or_default()
+        }
+        _ => HashSet::new(),
+    };
+    let cur: HashSet<String> = head_chain
+        .iter()
+        .filter(|h| !main_chain.contains(*h))
+        .cloned()
+        .collect();
+    if cur.is_empty() {
+        return Ok((HashSet::new(), false));
+    }
+    let mut targs: Vec<&str> = vec!["log"];
+    push_log_scope_args(repo, scope, show_remotes, &mut targs)?;
+    targs.push(if order == "date" { "--date-order" } else { "--topo-order" });
+    targs.push("-n");
+    targs.push("1");
+    targs.push("--format=%H");
+    targs.push(&head_tip);
+    let in_scope = run_git(Some(repo), &targs).map(|o| !o.trim().is_empty()).unwrap_or(false);
+    Ok((cur, in_scope))
+}
+
+fn read_log_from(repo: &Path, skip: u32, limit: u32, scope: &str, show_remotes: bool, order: &str) -> Result<LogPage, String> {
     let n = limit.to_string();
+    let sk = skip.to_string();
     let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
-    let out = match run_git(Some(repo), &["log", "-n", &n, &format!("--pretty=format:{fmt}")]) {
+    let pretty = format!("--pretty=format:{fmt}");
+    let mut args: Vec<&str> = vec!["log"];
+    push_log_scope_args(repo, scope, show_remotes, &mut args)?;
+    if order == "date" {
+        args.push("--date-order");
+    } else {
+        args.push("--topo-order");
+    }
+    if skip > 0 {
+        args.push("--skip");
+        args.push(&sk);
+    }
+    args.push("-n");
+    args.push(&n);
+    args.push(&pretty);
+    let out = match run_git(Some(repo), &args) {
         Ok(out) => out,
-        Err(e) if is_empty_repo_error(&e) => return Ok(Vec::new()),
+        Err(e) if is_empty_repo_error(&e) => return Ok(LogPage { commits: Vec::new(), cur_line_exists: false }),
         Err(e) => return Err(e),
     };
+    let (cur, cur_line_exists) = cur_line(repo, scope, show_remotes, order).unwrap_or_default();
     let mut commits = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split('\u{1f}').collect();
@@ -284,15 +390,26 @@ fn read_log(repo: &Path, limit: u32) -> Result<Vec<CommitInfo>, String> {
             subject: f[4].to_string(),
             parents: f[5].split_whitespace().map(|s| s.to_string()).collect(),
             refs: f[6].to_string(),
+            cur_line: cur.contains(f[0]),
         });
     }
-    Ok(commits)
+    Ok(LogPage { commits, cur_line_exists })
 }
 
 #[tauri::command]
-pub fn repo_log(limit: u32, state: tauri::State<AppState>) -> Result<Vec<CommitInfo>, String> {
+pub fn repo_log(
+    limit: u32,
+    skip: Option<u32>,
+    scope: Option<String>,
+    show_remotes: Option<bool>,
+    order: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<LogPage, String> {
     let repo = repo_path(&state)?;
-    read_log(&repo, limit)
+    let scope = scope.unwrap_or_else(|| "all".to_string());
+    let show_remotes = show_remotes.unwrap_or(true);
+    let order = order.unwrap_or_else(|| "topo".to_string());
+    read_log_from(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order)
 }
 
 #[tauri::command]
@@ -667,6 +784,212 @@ pub fn undo_last_commit(state: tauri::State<AppState>) -> Result<String, String>
     reset_last_commit(&repo)
 }
 
+fn brief_err(s: &str) -> String {
+    let lines: Vec<&str> = s
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.to_lowercase().starts_with("hint:"))
+        .take(2)
+        .collect();
+    if lines.is_empty() { "git 操作失败".to_string() } else { lines.join("；") }
+}
+
+fn validate_branch_name(repo: &Path, name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() { return Err("分支名不能为空".to_string()); }
+    if n.starts_with('-') { return Err(format!("分支名「{n}」不合法")); }
+    let full = format!("refs/heads/{n}");
+    run_git(Some(repo), &["check-ref-format", &full])
+        .map(|_| n.to_string())
+        .map_err(|_| format!("分支名「{n}」不合法"))
+}
+
+fn validate_tag_name(repo: &Path, name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() { return Err("标签名不能为空".to_string()); }
+    if n.starts_with('-') { return Err(format!("标签名「{n}」不合法")); }
+    let full = format!("refs/tags/{n}");
+    run_git(Some(repo), &["check-ref-format", &full])
+        .map(|_| n.to_string())
+        .map_err(|_| format!("标签名「{n}」不合法"))
+}
+
+fn create_branch_in(repo: &Path, name: &str, at: &str) -> Result<(), String> {
+    let n = validate_branch_name(repo, name)?;
+    run_git(Some(repo), &["branch", &n, at]).map_err(|e| {
+        if e.to_lowercase().contains("already exists") {
+            format!("分支「{n}」已存在")
+        } else {
+            format!("无法创建分支：{}", brief_err(&e))
+        }
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn create_branch(name: String, at: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    create_branch_in(&repo, &name, &at)
+}
+
+fn create_tag_in(repo: &Path, name: &str, hash: &str, message: &str) -> Result<(), String> {
+    let n = validate_tag_name(repo, name)?;
+    let m = message.trim();
+    let res = if m.is_empty() {
+        run_git(Some(repo), &["tag", &n, hash])
+    } else {
+        run_git(Some(repo), &["tag", "-a", &n, "-m", m, hash])
+    };
+    res.map_err(|e| {
+        if e.to_lowercase().contains("already exists") {
+            format!("标签「{n}」已存在")
+        } else {
+            format!("无法创建标签：{}", brief_err(&e))
+        }
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn create_tag(name: String, hash: String, message: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    create_tag_in(&repo, &name, &hash, &message)
+}
+
+fn create_patch_in(repo: &Path, hash: &str, dir: &str) -> Result<String, String> {
+    let out = run_git(Some(repo), &["format-patch", "-1", "--output-directory", dir, hash])
+        .map_err(|e| format!("无法创建补丁：{}", brief_err(&e)))?;
+    let path = out.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("");
+    if path.is_empty() {
+        return Err("该提交无法生成补丁（可能是合并提交）".to_string());
+    }
+    Ok(path.to_string())
+}
+
+#[tauri::command]
+pub fn create_patch(hash: String, dir: String, state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    create_patch_in(&repo, &hash, &dir)
+}
+
+fn reset_to_commit_in(repo: &Path, hash: &str, mode: &str) -> Result<(), String> {
+    let flag = match mode {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        "hard" => "--hard",
+        _ => return Err("不支持的重置方式".to_string()),
+    };
+    run_git(Some(repo), &["reset", flag, hash]).map_err(|e| format!("重置失败：{}", brief_err(&e)))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reset_to_commit(hash: String, mode: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    reset_to_commit_in(&repo, &hash, &mode)
+}
+
+fn revert_commit_in(repo: &Path, hash: &str) -> Result<String, String> {
+    match run_git(Some(repo), &["revert", "--no-edit", hash]) {
+        Ok(_) => {
+            let h = run_git(Some(repo), &["rev-parse", "--short", "HEAD"])?;
+            Ok(h.trim().to_string())
+        }
+        Err(e) => {
+            let _ = run_git(Some(repo), &["revert", "--abort"]);
+            let low = e.to_lowercase();
+            if low.contains("is a merge") {
+                Err("该提交是合并提交，暂不支持直接回滚".to_string())
+            } else if low.contains("local changes") || low.contains("would be overwritten") {
+                Err(format!("工作区有未提交改动，无法回滚：{}", brief_err(&e)))
+            } else {
+                Err(format!("回滚失败，已中止：{}", brief_err(&e)))
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn revert_commit(hash: String, state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    revert_commit_in(&repo, &hash)
+}
+
+fn cherry_pick_in(repo: &Path, hash: &str) -> Result<String, String> {
+    match run_git(Some(repo), &["cherry-pick", hash]) {
+        Ok(_) => {
+            let h = run_git(Some(repo), &["rev-parse", "--short", "HEAD"])?;
+            Ok(h.trim().to_string())
+        }
+        Err(e) => {
+            let _ = run_git(Some(repo), &["cherry-pick", "--abort"]);
+            let low = e.to_lowercase();
+            if low.contains("is a merge") {
+                Err("该提交是合并提交，暂不支持直接遴选".to_string())
+            } else if low.contains("empty") {
+                Err("该提交的改动已在当前分支中，遴选后没有变化，已中止".to_string())
+            } else if low.contains("local changes") || low.contains("would be overwritten") {
+                Err(format!("工作区有未提交改动，无法遴选：{}", brief_err(&e)))
+            } else {
+                Err(format!("遴选失败，已中止：{}", brief_err(&e)))
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cherry_pick_commit(hash: String, state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    cherry_pick_in(&repo, &hash)
+}
+
+fn checkout_commit_in(repo: &Path, hash: &str) -> Result<String, String> {
+    run_git(Some(repo), &["checkout", hash]).map_err(|e| {
+        let low = e.to_lowercase();
+        if low.contains("local changes") || low.contains("would be overwritten") {
+            format!("工作区有未提交改动，无法检出：{}", brief_err(&e))
+        } else {
+            format!("检出失败：{}", brief_err(&e))
+        }
+    })?;
+    let short = run_git(Some(repo), &["rev-parse", "--short", "HEAD"])?;
+    Ok(short.trim().to_string())
+}
+
+#[tauri::command]
+pub fn checkout_commit(hash: String, state: tauri::State<AppState>) -> Result<String, String> {
+    let repo = repo_path(&state)?;
+    checkout_commit_in(&repo, &hash)
+}
+
+fn checkout_branch_in(repo: &Path, name: &str) -> Result<(), String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("分支名不能为空".to_string());
+    }
+    if run_git(Some(repo), &["check-ref-format", &format!("refs/heads/{n}")]).is_err() {
+        return Err(format!("分支名「{n}」不合法"));
+    }
+    if run_git(Some(repo), &["show-ref", "--verify", "--quiet", &format!("refs/heads/{n}")]).is_err() {
+        return Err(format!("分支「{n}」不存在"));
+    }
+    run_git(Some(repo), &["checkout", n]).map_err(|e| {
+        let low = e.to_lowercase();
+        if low.contains("local changes") || low.contains("would be overwritten") {
+            format!("工作区有未提交改动，无法切换分支：{}", brief_err(&e))
+        } else {
+            format!("切换分支失败：{}", brief_err(&e))
+        }
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn checkout_branch(name: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let repo = repo_path(&state)?;
+    checkout_branch_in(&repo, &name)
+}
+
 #[derive(Serialize)]
 pub struct BranchInfo {
     pub name: String,
@@ -780,6 +1103,52 @@ pub fn remote_info(path: String) -> Result<RemoteInfo, String> {
     Ok(parse_remote_url(url))
 }
 
+// 远端地址转浏览器网页地址：http(s) 保留原协议去凭据，SSH/scp 形式转 https，去 .git 后缀
+fn web_url(url: &str) -> Option<String> {
+    let (scheme, host, path) = if let Some(idx) = url.find("://") {
+        let scheme = &url[..idx];
+        if scheme != "http" && scheme != "https" && scheme != "ssh" {
+            return None;
+        }
+        let rest = &url[idx + 3..];
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i + 1..]),
+            None => (rest, ""),
+        };
+        let host = match authority.rfind('@') {
+            Some(i) => &authority[i + 1..],
+            None => authority,
+        };
+        (if scheme == "ssh" { "https" } else { scheme }, host.to_string(), path.to_string())
+    } else if let Some(at) = url.find('@') {
+        let colon = url[at..].find(':')?;
+        ("https", url[at + 1..at + colon].to_string(), url[at + colon + 1..].to_string())
+    } else {
+        return None;
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some(format!("{scheme}://{host}/{path}"))
+}
+
+#[tauri::command]
+pub fn remote_web_url(path: String) -> Result<String, String> {
+    let repo = Path::new(&path);
+    let mut url = run_git(Some(repo), &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+    if url.trim().is_empty() {
+        let remotes = run_git(Some(repo), &["remote"]).unwrap_or_default();
+        let name = remotes.lines().next().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            return Err("当前仓库未配置远端".to_string());
+        }
+        url = run_git(Some(repo), &["config", "--get", &format!("remote.{name}.url")]).unwrap_or_default();
+    }
+    web_url(url.trim()).ok_or_else(|| "该远端地址无法转换为网页地址".to_string())
+}
+
 #[tauri::command]
 pub fn save_credential(protocol: String, host: String, username: String, password: String) -> Result<(), String> {
     if !protocol.eq_ignore_ascii_case("http") && !protocol.eq_ignore_ascii_case("https") {
@@ -852,6 +1221,7 @@ pub struct RepoBadges {
     pub changes: u32,
     pub ahead: u32,
     pub behind: u32,
+    pub has_remote: bool,
 }
 
 fn parse_badges(out: &str) -> (u32, u32, u32) {
@@ -880,7 +1250,8 @@ pub async fn repo_badges(paths: Vec<String>) -> Result<Vec<RepoBadges>, String> 
             if !repo.is_dir() { continue; }
             let Ok(out) = run_git(Some(&repo), &["status", "--porcelain=v2", "--branch", "--untracked-files=all"]) else { continue; };
             let (changes, ahead, behind) = parse_badges(&out);
-            list.push(RepoBadges { path: p, changes, ahead, behind });
+            let has_remote = run_git(Some(&repo), &["remote"]).map(|s| !s.trim().is_empty()).unwrap_or(false);
+            list.push(RepoBadges { path: p, changes, ahead, behind, has_remote });
         }
         Ok(list)
     })
@@ -1128,6 +1499,26 @@ mod tests {
     }
 
     #[test]
+    fn web_url_variants() {
+        assert_eq!(
+            web_url("http://117.72.202.14:30218/tino-oa/tino-cloud-frontend.git").as_deref(),
+            Some("http://117.72.202.14:30218/tino-oa/tino-cloud-frontend")
+        );
+        assert_eq!(
+            web_url("https://alice:secret@git.example.com/team/app.git").as_deref(),
+            Some("https://git.example.com/team/app")
+        );
+        assert_eq!(web_url("git@github.com:org/repo.git").as_deref(), Some("https://github.com/org/repo"));
+        assert_eq!(
+            web_url("ssh://git@host.example.com:2222/org/repo.git").as_deref(),
+            Some("https://host.example.com:2222/org/repo")
+        );
+        assert_eq!(web_url("https://git.example.com/team/app").as_deref(), Some("https://git.example.com/team/app"));
+        assert_eq!(web_url("/opt/repos/local"), None);
+        assert_eq!(web_url("file:///opt/repos/local"), None);
+    }
+
+    #[test]
     fn save_credential_validates_input() {
         assert!(save_credential("ssh".into(), "h".into(), "u".into(), "p".into()).is_err());
         assert!(save_credential("http".into(), "h".into(), "".into(), "p".into()).is_err());
@@ -1161,7 +1552,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         run_git(Some(&dir), &["init", "-b", "main"]).unwrap();
-        let commits = read_log(&dir, 50).unwrap();
+        let commits = read_log(&dir, 50, "all", true, "topo").unwrap();
         assert!(commits.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1468,6 +1859,232 @@ mod tests {
         assert!(files.contains("a.txt"), "应列出本次提交改动的文件：{files}");
         let diff = run_git(Some(&dir), &["diff", "--no-color", p, hash, "--", "a.txt"]).unwrap();
         assert!(diff.contains("+world"), "应能取到该提交里某文件的 diff");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_branch_tag_and_patch_at_commit() {
+        let dir = temp_repo("branchtag");
+        let head = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        let head = head.trim().to_string();
+        create_branch_in(&dir, "feature/x", &head).unwrap();
+        let listed = run_git(Some(&dir), &["branch", "--list", "feature/x"]).unwrap();
+        assert!(listed.contains("feature/x"), "应创建分支：{listed}");
+        let err = create_branch_in(&dir, "feature/x", &head).unwrap_err();
+        assert!(err.contains("已存在"), "{err}");
+        assert!(create_branch_in(&dir, "bad name", &head).unwrap_err().contains("不合法"));
+        create_tag_in(&dir, "v1", &head, "").unwrap();
+        create_tag_in(&dir, "v2", &head, "release 2").unwrap();
+        let kind = run_git(Some(&dir), &["cat-file", "-t", "v2"]).unwrap();
+        assert_eq!(kind.trim(), "tag", "带说明的应为附注标签");
+        assert!(create_tag_in(&dir, "v1", &head, "").unwrap_err().contains("已存在"));
+        let out_dir = dir.join("patches");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let p = create_patch_in(&dir, &head, out_dir.to_str().unwrap()).unwrap();
+        assert!(p.ends_with(".patch") && std::path::Path::new(&p).exists(), "补丁应生成：{p}");
+        let body = std::fs::read_to_string(&p).unwrap();
+        assert!(body.contains("a.txt") && body.contains("+hello"), "补丁应包含该提交的改动：{body}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_to_commit_supports_soft_mixed_hard() {
+        let dir = temp_repo("resettocommit");
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD~1"]).unwrap();
+        let first = first.trim().to_string();
+        reset_to_commit_in(&dir, &first, "soft").unwrap();
+        let subj = run_git(Some(&dir), &["log", "-1", "--pretty=format:%s"]).unwrap();
+        assert_eq!(subj.trim(), "init: first");
+        let staged = run_git(Some(&dir), &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.contains("a.txt"), "软重置应保留改动在暂存区：{staged}");
+        reset_to_commit_in(&dir, &first, "mixed").unwrap();
+        let staged = run_git(Some(&dir), &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.trim().is_empty(), "混合重置应取消暂存：{staged}");
+        let work = run_git(Some(&dir), &["diff", "--name-only"]).unwrap();
+        assert!(work.contains("a.txt"), "混合重置应保留工作区改动：{work}");
+        reset_to_commit_in(&dir, &first, "hard").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n", "硬重置应丢弃改动");
+        assert!(reset_to_commit_in(&dir, &first, "weird").unwrap_err().contains("不支持"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revert_and_cherry_pick_create_new_commits() {
+        let dir = temp_repo("revertpick");
+        run_git(Some(&dir), &["add", "a.txt"]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let second = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        let second = second.trim().to_string();
+        let reverted = revert_commit_in(&dir, &second).unwrap();
+        assert!(!reverted.is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n", "回滚应反向应用改动");
+        let count = run_git(Some(&dir), &["rev-list", "--count", "HEAD"]).unwrap();
+        assert_eq!(count.trim(), "3", "回滚应产生新提交");
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD~2"]).unwrap();
+        run_git(Some(&dir), &["reset", "--hard", first.trim()]).unwrap();
+        let picked = cherry_pick_in(&dir, &second).unwrap();
+        assert!(!picked.is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\nworld\n", "遴选应引入该提交改动");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkout_commit_detaches_head_and_lists_all_branches() {
+        let dir = temp_repo("checkoutcommit");
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD~1"]).unwrap();
+        let first = first.trim().to_string();
+        let short = checkout_commit_in(&dir, &first).unwrap();
+        assert!(first.starts_with(&short), "short={short} first={first}");
+        assert_eq!(run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap().trim(), first);
+        let cur = run_git(Some(&dir), &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        assert_eq!(cur.trim(), "HEAD", "检出提交后应处于分离 HEAD");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n");
+        assert!(!dir.join("b.txt").exists(), "检出的提交里没有 b.txt，工作区应移除");
+        assert_eq!(summarize(&dir).unwrap().branch, "分离 HEAD");
+        let log = read_log(&dir, 50, "all", true, "topo").unwrap();
+        assert_eq!(log.len(), 2, "分离 HEAD 时历史应显示所有分支的提交");
+        assert!(log.iter().any(|c| c.hash == first));
+        assert!(log.iter().any(|c| c.subject == "second"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkout_commit_rejects_conflicting_local_changes() {
+        let dir = temp_repo("checkoutdirty");
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD~1"]).unwrap();
+        let first = first.trim().to_string();
+        std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+        let err = checkout_commit_in(&dir, &first).unwrap_err();
+        assert!(err.contains("工作区有未提交改动"), "{err}");
+        let cur = run_git(Some(&dir), &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        assert_eq!(cur.trim(), "main", "被拒绝后应停留在原分支");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkout_branch_switches_and_rejects_missing() {
+        let dir = temp_repo("checkoutbranch");
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD~1"]).unwrap();
+        run_git(Some(&dir), &["branch", "old", first.trim()]).unwrap();
+        checkout_branch_in(&dir, "old").unwrap();
+        assert_eq!(run_git(Some(&dir), &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap().trim(), "old");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n");
+        assert!(!dir.join("b.txt").exists());
+        checkout_branch_in(&dir, "main").unwrap();
+        assert_eq!(run_git(Some(&dir), &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap().trim(), "main");
+        assert!(dir.join("b.txt").exists());
+        let err = checkout_branch_in(&dir, "nope").unwrap_err();
+        assert!(err.contains("不存在"), "{err}");
+        let err = checkout_branch_in(&dir, "bad..name").unwrap_err();
+        assert!(err.contains("不合法"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_log_filters_scope_remotes_and_branch() {
+        let dir = temp_repo("logfilter");
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "second"]).unwrap();
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD~1"]).unwrap();
+        let first = first.trim().to_string();
+        run_git(Some(&dir), &["branch", "old", &first]).unwrap();
+        // 造一个只在远端引用上的提交
+        run_git(Some(&dir), &["checkout", "--detach", "HEAD"]).unwrap();
+        std::fs::write(dir.join("c.txt"), "remote\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "remote-only"]).unwrap();
+        let remote = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        run_git(Some(&dir), &["update-ref", "refs/remotes/origin/main", remote.trim()]).unwrap();
+        run_git(Some(&dir), &["checkout", "main"]).unwrap();
+
+        let subs = |v: Vec<CommitInfo>| v.into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        let all = subs(read_log(&dir, 50, "all", true, "topo").unwrap());
+        assert!(all.contains(&"remote-only".to_string()), "显示远程分支时应包含远端独有提交：{all:?}");
+        assert!(all.contains(&"second".to_string()));
+        let hidden = subs(read_log(&dir, 50, "all", false, "topo").unwrap());
+        assert!(!hidden.contains(&"remote-only".to_string()), "隐藏远程分支时不应出现远端独有提交：{hidden:?}");
+        assert!(hidden.contains(&"second".to_string()));
+        let cur = subs(read_log(&dir, 50, "current", true, "topo").unwrap());
+        assert!(!cur.contains(&"remote-only".to_string()));
+        assert!(cur.contains(&"second".to_string()));
+        let old = subs(read_log(&dir, 50, "old", true, "topo").unwrap());
+        assert!(old.contains(&"init: first".to_string()));
+        assert!(!old.contains(&"second".to_string()), "指定分支只应显示该分支历史：{old:?}");
+        let old2 = subs(read_log(&dir, 50, "branch:old", true, "topo").unwrap());
+        assert!(old2.contains(&"init: first".to_string()));
+        assert!(!old2.contains(&"second".to_string()), "branch: 前缀的范围也应只显示该分支历史：{old2:?}");
+        let dated = read_log(&dir, 50, "all", true, "date").unwrap();
+        assert_eq!(dated.len(), 3);
+        let page1 = read_log(&dir, 2, "all", true, "topo").unwrap();
+        assert_eq!(page1.len(), 2);
+        let page2 = read_log_from(&dir, 2, 50, "all", true, "topo").unwrap().commits;
+        assert_eq!(page2.len(), 1, "skip 应跳过第一页");
+        assert_eq!(page2[0].subject, "init: first", "第二页应是剩余的最旧提交");
+        assert!(!page1.iter().any(|c| c.hash == page2[0].hash));
+        assert!(read_log(&dir, 50, "nope", true, "topo").err().unwrap().contains("不存在"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_log_marks_current_branch_line() {
+        let dir = temp_repo("curline");
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        // 同秒提交会让 topo-order 的先后不稳定，用固定时间戳保证 main 一定比 feat 新
+        let commit_at = |msg: &str, ts: &str| {
+            let mut cmd = git_command();
+            cmd.arg("-C").arg(&dir)
+                .env("GIT_AUTHOR_DATE", ts)
+                .env("GIT_COMMITTER_DATE", ts)
+                .args(["commit", "-m", msg]);
+            assert!(cmd.output().map(|o| o.status.success()).unwrap_or(false), "commit 失败");
+        };
+        // 从 first 分出 feat 并提交 X
+        let first = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        run_git(Some(&dir), &["branch", "feat", first.trim()]).unwrap();
+        checkout_branch_in(&dir, "feat").unwrap();
+        std::fs::write(dir.join("f.txt"), "feat\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        commit_at("feat-x", "2024-01-01T00:00:00Z");
+        // 回 main 再提交（时间更新），让 main 成为最新线
+        checkout_branch_in(&dir, "main").unwrap();
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        commit_at("second", "2024-01-02T00:00:00Z");
+        checkout_branch_in(&dir, "feat").unwrap();
+
+        let page = read_log_from(&dir, 0, 50, "all", true, "topo").unwrap();
+        assert!(page.cur_line_exists, "当前分支有自己的线时 exists 应为 true");
+        let by_subject = |s: &str| page.commits.iter().find(|c| c.subject == s).unwrap();
+        assert!(by_subject("feat-x").cur_line, "feat-x 应在当前分支线上");
+        assert!(!by_subject("second").cur_line);
+        assert!(!by_subject("init: first").cur_line);
+        // 第一页看不到 feat-x，但 exists 必须仍为 true（泳道前缀稳定依赖它）
+        let p1 = read_log_from(&dir, 0, 1, "all", true, "topo").unwrap();
+        assert_eq!(p1.commits.len(), 1);
+        assert!(p1.cur_line_exists);
+        assert!(!p1.commits[0].cur_line);
+        // 当前分支范围下没有侧线
+        let cur = read_log_from(&dir, 0, 50, "current", true, "topo").unwrap();
+        assert!(!cur.cur_line_exists);
+        // HEAD 回到 main 后不再有当前分支侧线
+        checkout_branch_in(&dir, "main").unwrap();
+        let all2 = read_log_from(&dir, 0, 50, "all", true, "topo").unwrap();
+        assert!(!all2.cur_line_exists);
+        assert!(all2.commits.iter().all(|c| !c.cur_line));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

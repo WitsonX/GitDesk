@@ -80,7 +80,7 @@
     <div class="tree">
       <div class="tgroup" @click="open.branches = !open.branches">{{ open.branches ? "▾" : "▸" }} 分支</div>
       <template v-if="open.branches">
-        <div class="titem" v-for="b in localBranches" :key="b.name" :class="{ active: b.current }" @click="demo('切换分支 ' + b.name)">
+        <div class="titem" v-for="b in localBranches" :key="b.name" :class="{ active: b.current }" @click="switchBranch(b)">
           <span class="glyph">⑂</span>{{ b.name }}
         </div>
       </template>
@@ -120,8 +120,8 @@
           </div>
         </template>
         <div v-else-if="it.header" class="ctx-head">{{ it.header }}</div>
-        <div v-else class="ctx-item" :class="{ danger: it.danger, sub: !!it.sub, open: it.sub && menu.subOpen === it.sub }"
-             @click="runMenu(it)" @mouseenter="menu.subOpen = it.sub || null">{{ it.label }}<span v-if="it.sub" class="sub-caret">▸</span>
+        <div v-else class="ctx-item" :class="{ danger: it.danger, disabled: it.disabled, sub: !!it.sub, open: it.sub && menu.subOpen === it.sub }"
+             @click="runMenu(it)" @mouseenter="menu.subOpen = it.sub || null" @mouseleave="tip = null">{{ it.label }}<span v-if="it.sub" class="sub-caret">▸</span>
           <div v-if="it.sub && menu.subOpen === it.sub" class="ctx-submenu" @click.stop>
             <div v-for="opt in displayOptions" :key="opt.key" class="ctx-check" @click="toggleDisplay(opt.key)">
               <span class="box" :class="{ on: store.display[opt.key] }">✓</span><span class="lbl">{{ opt.label }}</span>
@@ -141,7 +141,7 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking } from "../store.js";
+import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, checkoutBranch } from "../store.js";
 import { pickFolder } from "../dialog.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -680,6 +680,7 @@ export default {
       this.editing = null;
       const items = [];
       const colorsItem = { colors: true };
+      const editorLabel = `在 ${currentEditor().label} 中打开`;
       if (target.kind === "repo") {
         if (!target.child) {
           items.push({ label: "新建分组", act: () => { const g = addGroup("新分组", this.store.membership[target.r.path] || null); this.beginEdit("g", g.id, g.name); } });
@@ -687,9 +688,12 @@ export default {
           items.push({ sep: true });
         }
         items.push({ label: this.finderLabel, act: () => openIn("folder", target.r.path) });
-        items.push({ label: "在 VS Code 中打开", act: () => openIn("vscode", target.r.path) });
+        items.push({ label: editorLabel, act: () => openInEditor(target.r.path) });
         items.push({ label: "在终端中打开", act: () => openIn("terminal", target.r.path) });
-        items.push({ label: "远端登录…", act: () => { if (this.isActive(target.r)) promptRemoteLogin(); else openRepo(target.r.path).then(() => promptRemoteLogin()); } });
+        const badge = this.store.badges[target.r.path];
+        const hasRemote = badge ? badge.has_remote : (this.isActive(target.r) && this.store.repo ? this.store.repo.has_remote : true);
+        items.push({ label: "远端登录…", disabled: !hasRemote, act: () => { if (this.isActive(target.r)) promptRemoteLogin(); else openRepo(target.r.path).then(() => promptRemoteLogin()); } });
+        items.push({ label: "显示远程服务器", disabled: !hasRemote, act: () => openRemoteServer(target.r.path) });
         items.push({ sep: true });
         items.push({ label: "重命名", act: () => this.startRenameRepo(target.r) });
         items.push({ label: "设置字体颜色", keep: true, act: () => { this.menu.showColors = true; } });
@@ -703,7 +707,7 @@ export default {
         items.push({ label: "重新扫描目录", act: () => this.rescanFolder(target.f) });
         items.push({ sep: true });
         items.push({ label: this.finderLabel, act: () => openIn("folder", target.f.path) });
-        items.push({ label: "在 VS Code 中打开", act: () => openIn("vscode", target.f.path) });
+        items.push({ label: editorLabel, act: () => openInEditor(target.f.path) });
         items.push({ label: "在终端中打开", act: () => openIn("terminal", target.f.path) });
         items.push({ sep: true });
         items.push({ label: "重命名", act: () => this.beginEdit("f", target.f.id, target.f.name) });
@@ -731,7 +735,7 @@ export default {
       this.menu = { x, y, items, target, showColors: false };
     },
     runMenu(it) {
-      if (!it || it.sep || it.header || it.sub) return;
+      if (!it || it.sep || it.header || it.sub || it.disabled) return;
       if (it.act) it.act();
       if (!it.keep) this.menu = null;
     },
@@ -757,6 +761,15 @@ export default {
         && !this.store.folders.some((x) => (x.parentId || null) === g.id);
       if (!empty && !window.confirm(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`)) return;
       deleteGroup(g.id);
+    },
+    async switchBranch(b) {
+      if (b.current) return;
+      try {
+        await checkoutBranch(b.name);
+        this.toast(`已切换到分支「${b.name}」`);
+      } catch (e) {
+        this.toast(typeof e === "string" ? e : (e && e.message) || String(e));
+      }
     },
     demo(action) { this.toast(action); },
   },

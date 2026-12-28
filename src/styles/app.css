@@ -168,14 +168,18 @@
 .pane-head .tab { padding: 2px 10px; border-radius: 6px; cursor: pointer; }
 .pane-head .tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .pane-head .meta { margin-left: auto; font-size: 11px; color: var(--text-3); }
+.pane-head .hfilter { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+.pane-head .hfilter .fl-btn { font-size: 11px; }
 .history-body { flex: 1; overflow: auto; display: flex; }
 .graph-col { width: 74px; flex-shrink: 0; }
 .graph-col svg { display: block; }
 .commits { flex: 1; min-width: 0; }
+.commits .more { display: flex; align-items: center; justify-content: center; height: 36px; font-size: 11.5px; color: var(--text-3); }
 .crow { display: flex; align-items: center; height: 28px; padding: 0 12px 0 4px; gap: 10px; cursor: pointer; border-bottom: 1px solid #f1f2f4; }
 .crow:hover { background: var(--bg); }
 .crow.selected { background: var(--accent-soft); }
 .crow.uncommitted .cmsg { font-weight: 700; color: var(--text); }
+.crow.head-off .subj { font-weight: 700; }
 .crow.uncommitted .badge { margin-left: 8px; }
 .badge.none { background: var(--bg); color: var(--text-3); border-color: var(--border); font-weight: 400; }
 .cmsg { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
@@ -429,5 +433,16 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .adv-box .field:last-child { margin-bottom: 0; }
 .init-modal { width: 460px; }
 .login-modal { width: 460px; }
+.commit-modal { width: 480px; }
+.commit-menu { min-width: 204px; }
+.opt-list { display: flex; flex-direction: column; gap: 6px; }
+.opt-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.opt-row:hover { background: var(--bg); }
+.opt-row.on { border-color: var(--accent-border); background: var(--accent-soft); }
+.opt-row input { margin-top: 2px; accent-color: var(--accent); }
+.opt-row .o-t { display: block; font-size: 12.5px; font-weight: 600; }
+.opt-row .o-d { display: block; font-size: 11.5px; color: var(--text-3); margin-top: 1px; line-height: 1.45; }
+.opt-row.danger .o-t { color: var(--red); }
+.opt-row.danger.on { border-color: var(--red-border); background: var(--red-soft); }
 .init-note { font-size: 12.5px; color: var(--text-2); margin-bottom: 14px; line-height: 1.6; }
 .init-note code { font-family: var(--mono); font-size: 11.5px; background: var(--bg); border-radius: 4px; padding: 1px 5px; color: var(--text); }

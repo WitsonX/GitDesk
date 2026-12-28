@@ -42,25 +42,102 @@ fn open_folder(p: &Path) -> Result<(), String> {
     spawn_checked(c, "无法在文件管理器中打开")
 }
 
-#[cfg(target_os = "macos")]
-fn open_vscode(p: &Path) -> Result<(), String> {
-    let mut c = Command::new("open");
-    c.args(["-a", "Visual Studio Code"]).arg(p);
-    spawn_checked(c, "无法打开 VS Code，请确认已安装")
+// (显示名, macOS 应用名, 命令行可执行名)
+fn editor_preset(id: &str) -> (&'static str, &'static str, &'static str) {
+    match id {
+        "vscode-insiders" => ("VS Code Insiders", "Visual Studio Code - Insiders", "code-insiders"),
+        "cursor" => ("Cursor", "Cursor", "cursor"),
+        "trae" => ("Trae", "Trae", "trae"),
+        "windsurf" => ("Windsurf", "Windsurf", "windsurf"),
+        "zed" => ("Zed", "Zed", "zed"),
+        "sublime" => ("Sublime Text", "Sublime Text", "subl"),
+        "webstorm" => ("WebStorm", "WebStorm", "webstorm"),
+        _ => ("VS Code", "Visual Studio Code", "code"),
+    }
 }
 
-#[cfg(target_os = "windows")]
-fn open_vscode(p: &Path) -> Result<(), String> {
+#[cfg(unix)]
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(unix)]
+fn open_editor_custom(cmd: &str, p: &Path) -> Result<(), String> {
+    let q = shell_quote(&p.to_string_lossy());
+    let script = if cmd.contains("{path}") { cmd.replace("{path}", &q) } else { format!("{cmd} {q}") };
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(script);
+    spawn_checked(c, "无法打开编辑器")
+}
+
+#[cfg(windows)]
+fn open_editor_custom(cmd: &str, p: &Path) -> Result<(), String> {
+    let q = format!("\"{}\"", p.display());
+    let script = if cmd.contains("{path}") { cmd.replace("{path}", &q) } else { format!("{cmd} {q}") };
     let mut c = Command::new("cmd");
-    c.args(["/C", "code"]).arg(p);
-    spawn_checked(c, "无法打开 VS Code，请确认已安装并加入 PATH")
+    c.args(["/C", &script]);
+    spawn_checked(c, "无法打开编辑器")
+}
+
+#[cfg(target_os = "macos")]
+fn open_editor(p: &Path, id: &str, custom: &str) -> Result<(), String> {
+    if id == "custom" {
+        let cmd = custom.trim();
+        if cmd.is_empty() {
+            return Err("未填写自定义编辑器命令，请到「设置 → 通用 → 自定义编辑器命令」中填写".to_string());
+        }
+        if cmd.contains("{path}") || cmd.chars().any(char::is_whitespace) {
+            return open_editor_custom(cmd, p);
+        }
+        // 单个词先按应用名打开（支持应用名或 .app 路径），失败再当 PATH 中的命令试
+        let mut app_cmd = Command::new("open");
+        app_cmd.args(["-a", cmd]).arg(p);
+        if spawn_checked(app_cmd, "").is_ok() {
+            return Ok(());
+        }
+        let mut bin_cmd = Command::new(cmd);
+        bin_cmd.arg(p);
+        return spawn_checked(bin_cmd, &format!("无法通过「{cmd}」打开，请检查编辑器名称或命令"));
+    }
+    let (label, app, _) = editor_preset(id);
+    let mut c = Command::new("open");
+    c.args(["-a", app]).arg(p);
+    spawn_checked(c, &format!("无法打开 {label}，请确认已安装"))
+}
+
+#[cfg(windows)]
+fn open_editor(p: &Path, id: &str, custom: &str) -> Result<(), String> {
+    if id == "custom" {
+        let cmd = custom.trim();
+        if cmd.is_empty() {
+            return Err("未填写自定义编辑器命令，请到「设置 → 通用 → 自定义编辑器命令」中填写".to_string());
+        }
+        return open_editor_custom(cmd, p);
+    }
+    let (label, _, bin) = editor_preset(id);
+    let mut c = Command::new("cmd");
+    c.args(["/C", bin]).arg(p);
+    spawn_checked(c, &format!("无法打开 {label}，请确认已安装并加入 PATH"))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn open_vscode(p: &Path) -> Result<(), String> {
-    let mut c = Command::new("code");
+fn open_editor(p: &Path, id: &str, custom: &str) -> Result<(), String> {
+    if id == "custom" {
+        let cmd = custom.trim();
+        if cmd.is_empty() {
+            return Err("未填写自定义编辑器命令，请到「设置 → 通用 → 自定义编辑器命令」中填写".to_string());
+        }
+        if cmd.contains("{path}") || cmd.chars().any(char::is_whitespace) {
+            return open_editor_custom(cmd, p);
+        }
+        let mut c = Command::new(cmd);
+        c.arg(p);
+        return spawn_checked(c, &format!("无法打开 {cmd}，请确认已安装"));
+    }
+    let (label, _, bin) = editor_preset(id);
+    let mut c = Command::new(bin);
     c.arg(p);
-    spawn_checked(c, "无法打开 VS Code，请确认已安装")
+    spawn_checked(c, &format!("无法打开 {label}，请确认已安装"))
 }
 
 #[cfg(target_os = "macos")]
@@ -153,14 +230,15 @@ fn quick_look(_p: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_in(kind: String, path: String) -> Result<(), String> {
+fn open_in(kind: String, path: String, editor_id: Option<String>, editor_cmd: Option<String>) -> Result<(), String> {
     let p = PathBuf::from(&path);
     if !p.exists() {
         return Err(format!("路径不存在：{path}"));
     }
     match kind.as_str() {
         "folder" => open_folder(&p),
-        "vscode" => open_vscode(&p),
+        "editor" => open_editor(&p, editor_id.as_deref().unwrap_or("vscode"), editor_cmd.as_deref().unwrap_or("")),
+        "vscode" => open_editor(&p, "vscode", ""),
         "terminal" => {
             if p.is_file() {
                 match p.parent() {
@@ -211,6 +289,14 @@ pub fn run() {
             git::commit,
             git::head_message,
             git::undo_last_commit,
+            git::create_branch,
+            git::create_tag,
+            git::create_patch,
+            git::reset_to_commit,
+            git::revert_commit,
+            git::cherry_pick_commit,
+            git::checkout_commit,
+            git::checkout_branch,
             git::branches,
             git::tags,
             git::stashes,
@@ -226,6 +312,7 @@ pub fn run() {
             git::pull_repos,
             git::init_repo,
             git::remote_info,
+            git::remote_web_url,
             git::save_credential,
         ])
         .run(tauri::generate_context!())
@@ -238,14 +325,14 @@ mod tests {
 
     #[test]
     fn open_in_rejects_missing_path() {
-        let err = open_in("folder".into(), "/definitely/not/here-gitdesk".into()).unwrap_err();
+        let err = open_in("folder".into(), "/definitely/not/here-gitdesk".into(), None, None).unwrap_err();
         assert!(err.contains("路径不存在"));
     }
 
     #[test]
     fn open_in_rejects_unknown_kind() {
         let dir = std::env::temp_dir().to_string_lossy().into_owned();
-        let err = open_in("weird".into(), dir).unwrap_err();
+        let err = open_in("weird".into(), dir, None, None).unwrap_err();
         assert!(err.contains("不支持的打开方式"));
     }
 }

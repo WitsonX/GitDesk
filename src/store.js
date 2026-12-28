@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { splitStatus } from "./gitutil.js";
 import { recentRepos, removeRecent } from "./recent.js";
 import { loadGroups, saveGroups, newId } from "./repogroups.js";
@@ -17,6 +18,19 @@ function readDisplay() {
   } catch { return { ...DISPLAY_DEFAULTS }; }
 }
 
+const HISTORY_KEY = "gitdesk.historyFilter";
+const HISTORY_DEFAULTS = { scope: "all", showRemotes: true, order: "topo" };
+function readHistoryFilter() {
+  try {
+    const v = JSON.parse(localStorage.getItem(HISTORY_KEY)) || {};
+    return {
+      scope: typeof v.scope === "string" && v.scope ? v.scope : HISTORY_DEFAULTS.scope,
+      showRemotes: v.showRemotes === undefined ? HISTORY_DEFAULTS.showRemotes : !!v.showRemotes,
+      order: v.order === "date" ? "date" : "topo",
+    };
+  } catch { return { ...HISTORY_DEFAULTS }; }
+}
+
 export const store = reactive({
   repo: null,
   repos: recentRepos(),
@@ -29,6 +43,9 @@ export const store = reactive({
   folderScans: {},
   entries: [],
   commits: [],
+  commitsHasMore: false,
+  commitsCurLine: false,
+  commitsLoading: false,
   branches: [],
   tags: [],
   stashes: [],
@@ -48,7 +65,72 @@ export const store = reactive({
   authPrompt: null,
   badges: {},
   display: readDisplay(),
+  historyFilter: readHistoryFilter(),
 });
+
+function saveHistoryFilter() {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(store.historyFilter)); } catch { /* ignore */ }
+}
+
+function scopeForRepo() {
+  let s = store.historyFilter.scope;
+  if (s === "current") s = "head";
+  if (s.startsWith("branch:")) {
+    const name = s.slice(7);
+    if (!store.branches.some((b) => b.kind === "local" && b.name === name)) s = "all";
+  }
+  if (s !== store.historyFilter.scope) {
+    store.historyFilter.scope = s;
+    saveHistoryFilter();
+  }
+  return s;
+}
+
+export async function setHistoryFilter(patch) {
+  store.historyFilter = { ...store.historyFilter, ...patch };
+  saveHistoryFilter();
+  await refreshLog();
+}
+
+const LOG_PAGE = 200;
+let logGen = 0;
+
+function fetchLogPage(skip) {
+  return invoke("repo_log", {
+    limit: LOG_PAGE,
+    skip,
+    scope: scopeForRepo(),
+    showRemotes: store.historyFilter.showRemotes,
+    order: store.historyFilter.order,
+  });
+}
+
+export async function refreshLog() {
+  if (!store.repo) return;
+  const gen = ++logGen;
+  store.commitsLoading = false;
+  try {
+    const page = await fetchLogPage(0);
+    if (gen !== logGen) return;
+    store.commits = page.commits;
+    store.commitsHasMore = page.commits.length >= LOG_PAGE;
+    store.commitsCurLine = page.curLineExists;
+  } catch (e) { if (gen === logGen) fail(e); }
+}
+
+export async function loadMoreCommits() {
+  if (!store.repo || store.commitsLoading || !store.commitsHasMore) return;
+  const gen = logGen;
+  store.commitsLoading = true;
+  try {
+    const page = await fetchLogPage(store.commits.length);
+    if (gen !== logGen) return;
+    store.commits = [...store.commits, ...page.commits];
+    store.commitsHasMore = page.commits.length >= LOG_PAGE;
+    store.commitsCurLine = page.curLineExists;
+  } catch (e) { if (gen === logGen) fail(e); }
+  finally { if (gen === logGen) store.commitsLoading = false; }
+}
 
 export function toggleDisplay(key) {
   if (!(key in DISPLAY_DEFAULTS)) return;
@@ -198,8 +280,48 @@ export async function addRepoPaths(paths, groupId = null) {
   if (firstNonRepo) store.pendingInit = firstNonRepo;
 }
 
-export async function openIn(kind, path) {
-  try { await invoke("open_in", { kind, path }); } catch (e) { fail(e); }
+export const EDITOR_PRESETS = [
+  { id: "vscode", label: "VS Code" },
+  { id: "vscode-insiders", label: "VS Code Insiders" },
+  { id: "cursor", label: "Cursor" },
+  { id: "trae", label: "Trae" },
+  { id: "windsurf", label: "Windsurf" },
+  { id: "zed", label: "Zed" },
+  { id: "sublime", label: "Sublime Text" },
+  { id: "webstorm", label: "WebStorm" },
+  { id: "custom", label: "自定义…" },
+];
+
+export function currentEditor() {
+  let prefs = {};
+  try { prefs = JSON.parse(localStorage.getItem("gitdesk.prefs")) || {}; } catch {}
+  const id = prefs.editor || "vscode";
+  if (id === "custom") {
+    const cmd = (prefs.editorCustom || "").trim();
+    if (!cmd) return { id: "vscode", label: "VS Code", cmd: "" };
+    const m = cmd.match(/^"([^"]+)"|^'([^']+)'|^\S+/);
+    const raw = (m && (m[1] || m[2] || m[0])) || cmd;
+    const name = raw.split(/[\\/]/).pop().replace(/\.(exe|app)$/i, "") || "自定义编辑器";
+    return { id: "custom", label: name, cmd };
+  }
+  const p = EDITOR_PRESETS.find((x) => x.id === id) || EDITOR_PRESETS[0];
+  return { id: p.id, label: p.label, cmd: "" };
+}
+
+export async function openIn(kind, path, extra) {
+  try { await invoke("open_in", { kind, path, ...(extra || {}) }); } catch (e) { fail(e); }
+}
+
+export async function openInEditor(path) {
+  const ed = currentEditor();
+  await openIn("editor", path, { editorId: ed.id, editorCmd: ed.cmd });
+}
+
+export async function openRemoteServer(path) {
+  try {
+    const url = await invoke("remote_web_url", { path });
+    await openUrl(url);
+  } catch (e) { fail(e); }
 }
 
 export async function refreshSummary() {
@@ -214,16 +336,19 @@ export async function refreshStatus() {
 export async function refreshAll() {
   if (!store.repo) return;
   try {
-    const [entries, commits, branches, tags, stashes] = await Promise.all([
+    store.branches = await invoke("branches");
+    logGen++;
+    const [entries, page, tags, stashes] = await Promise.all([
       invoke("repo_status"),
-      invoke("repo_log", { limit: 200 }),
-      invoke("branches"),
+      fetchLogPage(0),
       invoke("tags"),
       invoke("stashes"),
     ]);
     store.entries = entries;
-    store.commits = commits;
-    store.branches = branches;
+    store.commits = page.commits;
+    store.commitsHasMore = page.commits.length >= LOG_PAGE;
+    store.commitsCurLine = page.curLineExists;
+    store.commitsLoading = false;
     store.tags = tags;
     store.stashes = stashes;
     await refreshSummary();
@@ -243,6 +368,24 @@ export function clearCommit() {
   store.commitFiles = [];
   store.commitDiff = "";
   store.commitPath = null;
+}
+
+function clearCurrentRepo() {
+  store.repo = null;
+  store.entries = [];
+  store.commits = [];
+  store.branches = [];
+  store.tags = [];
+  store.stashes = [];
+  store.selectedPath = null;
+  store.selectedStaged = false;
+  store.diff = "";
+  clearCommit();
+}
+
+function dropLastRepo(path) {
+  const last = localStorage.getItem("gitdesk.lastRepo");
+  if (last && normPath(last) === normPath(path)) localStorage.removeItem("gitdesk.lastRepo");
 }
 
 export function selectedCommitInfo() {
@@ -367,6 +510,57 @@ export async function undoLastCommit() {
   const hash = await invoke("undo_last_commit");
   await refreshAll();
   return hash;
+}
+
+export async function createBranch(name, at) {
+  await invoke("create_branch", { name, at });
+  await refreshAll();
+}
+
+export async function createTag(name, hash, message) {
+  await invoke("create_tag", { name, hash, message });
+  await refreshAll();
+}
+
+export async function createPatch(hash, dir) {
+  return await invoke("create_patch", { hash, dir });
+}
+
+export async function resetToCommit(hash, mode) {
+  await invoke("reset_to_commit", { hash, mode });
+  clearCommit();
+  store.selectedPath = null;
+  store.diff = "";
+  await refreshAll();
+}
+
+export async function revertCommit(hash) {
+  const short = await invoke("revert_commit", { hash });
+  await refreshAll();
+  return short;
+}
+
+export async function cherryPickCommit(hash) {
+  const short = await invoke("cherry_pick_commit", { hash });
+  await refreshAll();
+  return short;
+}
+
+export async function checkoutCommit(hash) {
+  const short = await invoke("checkout_commit", { hash });
+  clearCommit();
+  store.selectedPath = null;
+  store.diff = "";
+  await refreshAll();
+  return short;
+}
+
+export async function checkoutBranch(name) {
+  await invoke("checkout_branch", { name });
+  clearCommit();
+  store.selectedPath = null;
+  store.diff = "";
+  await refreshAll();
 }
 
 export async function doFetch() { return netOp(() => invoke("fetch")); }
@@ -599,6 +793,7 @@ export function deleteFolder(id) {
   if (!f) return;
   const base = normPath(f.path).replace(/\/+$/, "");
   const inside = (p) => normPath(p).startsWith(base + "/");
+  const active = store.repo && inside(store.repo.path) ? store.repo.path : null;
   const kids = new Set((store.folderScans[id] || []).map((c) => c.path));
   for (const r of store.repos) if (inside(r.path)) kids.add(r.path);
   const pid = f.parentId || null;
@@ -617,6 +812,7 @@ export function deleteFolder(id) {
     delete store.aliases[p];
     delete store.colors[rToken(p)];
   }
+  if (active) { clearCurrentRepo(); dropLastRepo(active); }
   store.repos = recentRepos();
   persistGroups();
   scheduleBadges();
@@ -715,7 +911,9 @@ export function forgetRepo(path) {
   delete store.membership[path];
   delete store.aliases[path];
   delete store.colors[rToken(path)];
+  const active = store.repo && normPath(store.repo.path) === normPath(path);
   store.repos = recentRepos();
   persistGroups();
   scheduleBadges();
+  if (active) { clearCurrentRepo(); dropLastRepo(path); }
 }

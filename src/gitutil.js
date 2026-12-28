@@ -113,49 +113,100 @@ export function refBadges(refs) {
   return out;
 }
 
-const LANE_COLORS = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#dc2626", "#0891b2", "#db2777", "#65a30d"];
+const LANE_COLORS = ["#2563eb", "#dc2626", "#d97706", "#059669", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
 
 export function laneColor(lane) {
   return LANE_COLORS[lane % LANE_COLORS.length];
 }
 
-export function layoutGraph(commits) {
+export function layoutGraph(commits, curLineExists = false) {
+  // 每个 active 槽位 = { hash, line } 或 null；line 为线的编号，决定颜色
   const active = [];
+  if (curLineExists) active.push({ hash: null, line: -1 }); // 为当前分支(HEAD)线预留最左泳道
   const rowOf = {};
+  const lineOf = {};
+  let nextLine = 0;
+  const snaps = [];
   const placed = commits.map((c, row) => {
     rowOf[c.hash] = row;
-    let lane = active.indexOf(c.hash);
+    let lane = active.findIndex((s) => s && s.hash === c.hash);
+    let line;
     if (lane === -1) {
-      lane = active.indexOf(null);
-      if (lane === -1) { lane = active.length; active.push(null); }
+      line = nextLine++;
+      if (c.curLine && active.length && active[0] && active[0].hash === null) {
+        active[0] = { hash: c.hash, line };
+        lane = 0;
+      } else {
+        lane = active.indexOf(null);
+        if (lane === -1) { lane = active.length; active.push(null); }
+        active[lane] = { hash: c.hash, line };
+      }
+    } else {
+      line = active[lane].line;
     }
     for (let i = 0; i < active.length; i++) {
-      if (i !== lane && active[i] === c.hash) active[i] = null;
+      if (i !== lane && active[i] && active[i].hash === c.hash) active[i] = null;
     }
     active[lane] = null;
+    lineOf[c.hash] = line;
     const parents = c.parents || [];
     parents.forEach((p, idx) => {
-      if (active.indexOf(p) !== -1) return;
-      if (idx === 0) {
-        active[lane] = p;
+      const existing = active.findIndex((s) => s && s.hash === p);
+      if (existing !== -1) {
+        // 第一父被预留在更右的泳道：挪回当前泳道，侧线在父提交行拐入主线收尾（Sourcetree 同款）
+        if (idx === 0 && existing > lane) {
+          active[existing] = null;
+          active[lane] = { hash: p, line };
+        }
         return;
       }
-      let pl = active.indexOf(null);
-      if (pl === -1) { pl = active.length; active.push(null); }
-      active[pl] = p;
+      if (idx === 0) {
+        active[lane] = { hash: p, line };
+        return;
+      }
+      // 侧线（第二父起）插到主线紧邻右侧，弯线短而干净（Sourcetree 同款）
+      const newLine = nextLine++;
+      active.splice(lane + 1, 0, { hash: p, line: newLine });
     });
-    return { ...c, lane, row };
+    // 回收空槽，宽度=活跃线数，避免泳道无限右移
+    for (let i = active.length - 1; i >= 0; i--) if (active[i] === null) active.splice(i, 1);
+    snaps.push(active.map((s) => (s ? s.hash : null)));
+    return { ...c, lane, row, line, color: LANE_COLORS[line % LANE_COLORS.length] };
   });
 
+  // 父提交尚未加载：沿预留泳道把线画到列表底，加载后自动接上（Sourcetree 同款）
+  const pending = {};
+  active.forEach((s, i) => { if (s && s.hash) pending[s.hash] = { lane: i, line: s.line }; });
   const edges = [];
   let maxLane = 0;
+  const push = (e) => {
+    maxLane = Math.max(maxLane, e.fromLane, e.toLane, e.passLane);
+    edges.push(e);
+  };
   for (const c of placed) {
     maxLane = Math.max(maxLane, c.lane);
-    for (const p of c.parents) {
-      if (rowOf[p] === undefined) continue;
-      const parent = placed[rowOf[p]];
-      maxLane = Math.max(maxLane, parent.lane);
-      edges.push({ fromRow: c.row, fromLane: c.lane, toRow: parent.row, toLane: parent.lane, color: laneColor(c.lane) });
+    for (let pi = 0; pi < c.parents.length; pi++) {
+      const p = c.parents[pi];
+      const loaded = rowOf[p] !== undefined;
+      const endRow = loaded ? rowOf[p] : commits.length;
+      const line = loaded ? (pi === 0 ? c.line : lineOf[p]) : (pending[p] ? pending[p].line : c.line);
+      const color = LANE_COLORS[line % LANE_COLORS.length];
+      // 竖直段跟随预留槽位的实际泳道（空槽回收/侧线插入会移动槽位），移位处分段拐弯
+      let segStart = c.row;
+      let fromLane = c.lane;
+      let pass = snaps[c.row].indexOf(p);
+      if (pass === -1) pass = c.lane;
+      for (let r = c.row + 1; r < endRow; r++) {
+        const l = snaps[r].indexOf(p);
+        if (l !== -1 && l !== pass) {
+          push({ fromRow: segStart, fromLane, toRow: r, toLane: l, passLane: pass, color });
+          segStart = r;
+          fromLane = l;
+          pass = l;
+        }
+      }
+      const toLane = loaded ? placed[endRow].lane : snaps[commits.length - 1].indexOf(p);
+      push({ fromRow: segStart, fromLane, toRow: endRow, toLane, passLane: pass, color });
     }
   }
   return { commits: placed, edges, maxLane };
