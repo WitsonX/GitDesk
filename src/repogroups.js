@@ -9,9 +9,11 @@ export function loadGroups() {
       order: v?.order || {},
       colors: v?.colors || {},
       aliases: v?.aliases || {},
+      folded: (Array.isArray(v?.folded) ? v.folded : []).map((t) => (/^[rgf]:/.test(t) ? t : "r:" + t)),
+      foldOpen: false,
     };
   } catch {
-    return { groups: [], membership: {}, order: {}, colors: {}, aliases: {} };
+    return { groups: [], membership: {}, order: {}, colors: {}, aliases: {}, folded: [], foldOpen: false };
   }
 }
 
@@ -22,6 +24,8 @@ export function saveGroups(state) {
     order: state.order || {},
     colors: state.colors || {},
     aliases: state.aliases || {},
+    folded: state.folded || [],
+    foldOpen: !!state.foldOpen,
   }));
 }
 

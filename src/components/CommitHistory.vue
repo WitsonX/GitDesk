@@ -13,6 +13,14 @@
           <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
         </span>
       </span>
+      <span v-if="store.historyFilter.hashes && store.historyFilter.hashes.length" class="file-filter-chip">
+        <span class="ffc-path">选中的 {{ store.historyFilter.hashes.length }} 个提交</span>
+        <span class="ffc-x" @click="setHistoryFilter({ hashes: null })">✕</span>
+      </span>
+      <span v-if="store.historyFilter.file" class="file-filter-chip">
+        <span class="ffc-path">文件：{{ store.historyFilter.file }}</span>
+        <span class="ffc-x" @click="setHistoryFilter({ file: null })">✕</span>
+      </span>
       <span class="meta">{{ store.repo ? store.repo.branch : "" }} · {{ store.commitsHasMore ? "已加载" : "共" }} {{ store.commits.length }} 次提交</span>
     </div>
     <div class="history-body" ref="historyBody" v-if="store.repo" @scroll="onHistoryScroll">
@@ -21,14 +29,14 @@
           <path v-if="graph.commits.length" :d="uncommittedEdge" fill="none" stroke="#9aa1ad" stroke-width="2" />
           <circle :cx="laneX(0)" :cy="rowH / 2" r="5" fill="var(--panel)" stroke="#9aa1ad" stroke-width="2" />
           <path v-for="(e, i) in graph.edges" :key="'e' + i" :d="edgePath(e)" fill="none" :stroke="e.color" stroke-width="2" />
-          <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="(c.row + 1) * rowH + rowH / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" />
+          <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="(c.row + 1) * rowH + rowH / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" :opacity="c.remoteOnly ? 0.85 : 1" />
         </svg>
       </div>
       <div class="commits">
         <div class="crow uncommitted" :class="{ selected: !store.selectedCommit }" @click="clearCommit">
           <span class="cmsg">未提交的更改<span class="badge amber" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span><span v-else class="badge none">无变更</span></span>
         </div>
-        <div class="crow" v-for="(c, i) in graph.commits" :key="c.hash" :class="{ selected: c.hash === store.selectedCommit, 'head-off': i > 0 && isHeadCommit(c) }" @click="selectCommit(c.hash)" @dblclick="requestCheckout(c)" @contextmenu.prevent.stop="openCommitMenu(c, $event)">
+        <div class="crow" v-for="(c, i) in graph.commits" :key="c.hash" :class="{ selected: c.hash === store.selectedCommit, 'head-off': i > 0 && isHeadCommit(c), 'remote-only': c.remoteOnly }" @click="selectCommit(c.hash)" @dblclick="requestCheckout(c)" @contextmenu.prevent.stop="openCommitMenu(c, $event)">
           <span class="cmsg">
             <span v-for="b in badges(c)" :key="b.text" class="badge" :class="b.type">{{ b.text }}</span>
             <span class="subj">{{ c.subject }}</span>
@@ -134,6 +142,7 @@ export default {
       if (s === "all") return "所有分支";
       if (s === "current" || s === "head") return "当前分支(HEAD)";
       if (s.startsWith("branch:")) return s.slice(7);
+      if (s.startsWith("remote:")) return s.slice(7);
       return s;
     },
     svgWidth() { return Math.max(60, this.graph.maxLane * LANE_W + 30); },
@@ -152,6 +161,7 @@ export default {
   methods: {
     selectCommit,
     clearCommit,
+    setHistoryFilter,
     isScope(key) {
       const s = this.store.historyFilter.scope;
       return s === key || (key === "head" && s === "current");
