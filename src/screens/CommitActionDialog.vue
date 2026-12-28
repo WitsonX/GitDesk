@@ -18,18 +18,18 @@
           <template v-if="kind === 'branch'">
             <div class="field" style="margin-bottom:0">
               <label>分支名</label>
-              <input ref="first" class="input mono" v-model="name" placeholder="如 feature/login" />
+              <input ref="first" class="input mono" v-model="name" placeholder="如 feature/login" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
               <div class="hint">基于该提交创建，不切换当前分支</div>
             </div>
           </template>
           <template v-else-if="kind === 'tag'">
             <div class="field">
               <label>标签名</label>
-              <input ref="first" class="input mono" v-model="name" placeholder="如 v1.0.0" />
+              <input ref="first" class="input mono" v-model="name" placeholder="如 v1.0.0" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
             </div>
             <div class="field" style="margin-bottom:0">
               <label>说明</label>
-              <input class="input" v-model="message" placeholder="可选" />
+              <input class="input" v-model="message" placeholder="可选" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
               <div class="hint">留空创建轻量标签，填写则创建附注标签</div>
             </div>
           </template>

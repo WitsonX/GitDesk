@@ -68,6 +68,8 @@ export const store = reactive({
   commitTrigger: 0,
   pendingInit: null,
   authPrompt: null,
+  syncPrompt: null,
+  rewritePrompt: null,
   badges: {},
   display: readDisplay(),
   historyFilter: readHistoryFilter(),
@@ -404,6 +406,24 @@ export async function refreshAll() {
   } catch (e) { fail(e); }
 }
 
+let externalCheckRunning = false;
+
+// 窗口重新聚焦时检查仓库是否被外部工具（SourceTree、终端等）改动过：
+// 指纹不变就什么都不做，避免重载已加载的历史分页；变化时才整体刷新。
+export async function refreshIfChanged() {
+  if (!store.repo || store.busy || store.netOp || externalCheckRunning) return;
+  if (store.syncPrompt || store.rewritePrompt || store.authPrompt || store.pendingInit) return;
+  externalCheckRunning = true;
+  try {
+    const sum = await invoke("current_repo");
+    if (!sum || !store.repo || sum.path !== store.repo.path) return;
+    if (store.busy || store.netOp) return;
+    if (sum.rev === store.repo.rev) return;
+    await refreshAll();
+  } catch { /* 忽略：下次聚焦再检查 */ }
+  finally { externalCheckRunning = false; }
+}
+
 export async function selectFile(path, staged) {
   store.selectedPath = path;
   store.selectedStaged = staged;
@@ -612,9 +632,113 @@ export async function checkoutBranch(name) {
   await refreshAll();
 }
 
+export async function stashSave(message = "") {
+  const text = await invoke("stash_save", { message: message || null });
+  await refreshAll();
+  return text;
+}
+
+export async function stashAction(action, reflog) {
+  const cmd = { apply: "stash_apply", pop: "stash_pop", drop: "stash_drop" }[action];
+  if (!cmd) throw "未知的贮藏操作";
+  const text = await invoke(cmd, { reflog });
+  await refreshAll();
+  return text;
+}
+
 export async function doFetch() { return netOp(() => invoke("fetch")); }
-export async function doPull() { return netOp(() => invoke("pull")); }
-export async function doPush() { return netOp(() => invoke("push")); }
+
+function errText(e) {
+  return typeof e === "string" ? e : (e && e.message) || String(e);
+}
+
+// 同步命令统一返回 { ok, code, message, detail }；需要登录时弹出登录框并自动重试一次
+async function syncRequest(call) {
+  let res;
+  try {
+    res = await call();
+  } catch (e) {
+    return { ok: false, code: "other", message: errText(e) };
+  }
+  if (res && res.code === "auth") {
+    await showAuthPrompt(async () => {
+      const again = await call();
+      if (again && again.code === "auth") throw "远端仍需要登录";
+      if (again && !again.ok) fail(again.message);
+    });
+    return { ok: false, code: "auth", needsAuth: true, message: res.message };
+  }
+  await refreshAll();
+  return res || { ok: true, code: "ok", message: "" };
+}
+
+export async function doPull(strategy = "ff") {
+  return syncRequest(() => invoke("pull", { strategy }));
+}
+
+export async function doPush(force = false) {
+  return syncRequest(() => invoke("push", { force: !!force }));
+}
+
+export async function getDivergenceInfo() {
+  try { return await invoke("divergence_info"); } catch { return null; }
+}
+
+export async function getPushedInfo() {
+  try { return await invoke("commit_pushed_info"); } catch { return null; }
+}
+
+export async function refreshDivergence(fetchFirst = false) {
+  if (fetchFirst) {
+    try { await invoke("fetch"); } catch { /* 拉取远端失败时沿用现有远端引用 */ }
+  }
+  await refreshAll();
+  const info = await getDivergenceInfo();
+  if (store.syncPrompt) store.syncPrompt = { ...store.syncPrompt, info, fetchError: "" };
+  return info;
+}
+
+export async function showDivergedPrompt(info, extra = {}) {
+  const latest = info || await getDivergenceInfo();
+  store.syncPrompt = { mode: "diverged", info: latest, autoPush: false, ...extra };
+}
+
+// 推送被拒或需要重新查看远端时：先 fetch 最新状态，再打开选择弹窗
+export async function showSyncPrompt(mode, extra = {}) {
+  let fetchError = "";
+  try {
+    await invoke("fetch");
+  } catch (e) {
+    const text = errText(e);
+    if (text.includes("远端需要登录")) {
+      await showAuthPrompt(async () => { await invoke("fetch"); });
+      return { ok: false, code: "auth", needsAuth: true };
+    }
+    fetchError = text;
+  }
+  await refreshAll();
+  const info = await getDivergenceInfo();
+  store.syncPrompt = { mode, info, fetchError, ...extra };
+  return { ok: true };
+}
+
+export async function rebaseContinue() {
+  const res = await invoke("rebase_continue");
+  await refreshAll();
+  return res;
+}
+
+export async function rebaseAbort() {
+  const res = await invoke("rebase_abort");
+  await refreshAll();
+  return res;
+}
+
+export async function mergeContinue() {
+  const res = await invoke("merge_continue");
+  await refreshAll();
+  return res;
+}
 
 export function isRepoPulling(path) {
   return !!(path && store.pullingRepos[normPath(path)]);

@@ -1,10 +1,19 @@
 <template>
   <div class="screen" :class="{ resizing: !!drag, row: drag && drag.kind === 'history', col: drag && drag.kind !== 'history' }">
     <AppToolbar @open-clone="$emit('open-clone')" @open-settings="$emit('open-settings')" />
-    <div class="merge-bar" v-if="store.repo && store.repo.merging">
-      <span>⚠ 合并进行中，存在冲突需解决</span>
+    <div class="merge-bar" v-if="store.repo && store.repo.rebasing">
+      <span>⚠ 变基暂停：解决冲突并暂存后，点击「继续变基」</span>
       <span class="grow"></span>
-      <button class="btn danger" @click="abort">中止合并</button>
+      <button class="btn" @click="openRepoFolder">打开文件夹</button>
+      <button class="btn danger" :disabled="store.busy" @click="abortRebaseAction">中止变基</button>
+      <button class="btn primary" :disabled="store.busy" @click="continueRebaseAction">继续变基</button>
+    </div>
+    <div class="merge-bar" v-else-if="store.repo && store.repo.merging">
+      <span>⚠ 合并暂停：解决冲突并暂存后，点击「继续合并」</span>
+      <span class="grow"></span>
+      <button class="btn" @click="openRepoFolder">打开文件夹</button>
+      <button class="btn danger" :disabled="store.busy" @click="abort">中止合并</button>
+      <button class="btn primary" :disabled="store.busy" @click="continueMergeAction">继续合并</button>
     </div>
     <div class="main" :style="{ '--sidebar-w': layout.sidebar + 'px' }">
       <AppSidebar @open-clone="$emit('open-clone')" />
@@ -36,7 +45,7 @@
 </template>
 
 <script>
-import { store, abortMerge, addRepoPaths } from "../store.js";
+import { store, abortMerge, addRepoPaths, rebaseContinue, rebaseAbort, mergeContinue, openIn } from "../store.js";
 import { pickFolder } from "../dialog.js";
 import AppToolbar from "../components/AppToolbar.vue";
 import AppSidebar from "../components/AppSidebar.vue";
@@ -154,8 +163,45 @@ export default {
       if (dir) await addRepoPaths([dir]);
     },
     async abort() {
-      if (!confirm("中止合并将丢弃冲突解决进度，工作区回到合并前状态。确定中止？")) return;
-      try { await abortMerge(); this.toast("已中止合并"); } catch (e) { this.toast(String(e)); }
+      if (this.store.busy) return;
+      if (!confirm("中止合并将丢弃本次冲突解决进度，工作区回到合并前状态。确定中止？")) return;
+      this.store.busy = true;
+      try { await abortMerge(); this.toast("已中止合并，工作区已恢复"); }
+      catch (e) { this.toast(String(e)); }
+      finally { this.store.busy = false; }
+    },
+    async abortRebaseAction() {
+      if (this.store.busy) return;
+      if (!confirm("中止变基将丢弃本次同步中的冲突解决进度，并恢复到变基前的状态。确定中止？")) return;
+      this.store.busy = true;
+      try {
+        const res = await rebaseAbort();
+        this.toast(res && res.ok ? "已中止变基，工作区已恢复" : (res && res.message) || "中止变基失败");
+      } catch (e) { this.toast(String(e)); }
+      finally { this.store.busy = false; }
+    },
+    async continueRebaseAction() {
+      if (this.store.busy) return;
+      this.store.busy = true;
+      try {
+        const res = await rebaseContinue();
+        if (res && res.ok) this.toast("变基完成，请继续推送或同步");
+        else this.toast((res && res.message) || "继续变基失败");
+      } catch (e) { this.toast(String(e)); }
+      finally { this.store.busy = false; }
+    },
+    async continueMergeAction() {
+      if (this.store.busy) return;
+      this.store.busy = true;
+      try {
+        const res = await mergeContinue();
+        if (res && res.ok) this.toast("合并完成，请继续推送或同步");
+        else this.toast((res && res.message) || "继续合并失败");
+      } catch (e) { this.toast(String(e)); }
+      finally { this.store.busy = false; }
+    },
+    async openRepoFolder() {
+      if (this.store.repo) await openIn("folder", this.store.repo.path);
     },
   },
 };

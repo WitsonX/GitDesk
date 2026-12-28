@@ -120,11 +120,10 @@ export function laneColor(lane) {
 }
 
 export function layoutGraph(commits, curLineExists = false) {
-  // 每个 active 槽位 = { hash, line } 或 null；line 为线的编号，决定颜色
+  // 每个 active 槽位 = { hash, line }；line 是线的唯一编号，决定颜色，并在各行快照里用来定位这条线的泳道
   const active = [];
   if (curLineExists) active.push({ hash: null, line: -1 }); // 为当前分支(HEAD)线预留最左泳道
   const rowOf = {};
-  const lineOf = {};
   let nextLine = 0;
   const snaps = [];
   const placed = commits.map((c, row) => {
@@ -144,39 +143,45 @@ export function layoutGraph(commits, curLineExists = false) {
     } else {
       line = active[lane].line;
     }
+    // 多条线汇聚到同一提交：圆点落在最左的线，其余侧线在本行收尾
     for (let i = 0; i < active.length; i++) {
       if (i !== lane && active[i] && active[i].hash === c.hash) active[i] = null;
     }
     active[lane] = null;
-    lineOf[c.hash] = line;
     const parents = c.parents || [];
+    const parentLines = [];
     parents.forEach((p, idx) => {
-      const existing = active.findIndex((s) => s && s.hash === p);
-      if (existing !== -1) {
-        // 第一父被预留在更右的泳道：挪回当前泳道，侧线在父提交行拐入主线收尾（Sourcetree 同款）
-        if (idx === 0 && existing > lane) {
-          active[existing] = null;
-          active[lane] = { hash: p, line };
-        }
+      if (idx === 0) {
+        // 第一父沿当前线继续。若该父提交已被另一条线预留（分支在此汇入），两条线各自保留，
+        // 侧线一直画到父提交所在行再拐入主线，而不是提前在主线上某条无关提交处并线。
+        active[lane] = { hash: p, line };
+        parentLines.push(line);
         return;
       }
-      if (idx === 0) {
-        active[lane] = { hash: p, line };
+      const existing = active.findIndex((s) => s && s.hash === p);
+      if (existing !== -1) {
+        parentLines.push(active[existing].line);
         return;
       }
       // 侧线（第二父起）插到主线紧邻右侧，弯线短而干净（Sourcetree 同款）
       const newLine = nextLine++;
       active.splice(lane + 1, 0, { hash: p, line: newLine });
+      parentLines.push(newLine);
     });
     // 回收空槽，宽度=活跃线数，避免泳道无限右移
     for (let i = active.length - 1; i >= 0; i--) if (active[i] === null) active.splice(i, 1);
-    snaps.push(active.map((s) => (s ? s.hash : null)));
-    return { ...c, lane, row, line, color: LANE_COLORS[line % LANE_COLORS.length] };
+    snaps.push(active.map((s) => ({ hash: s.hash, line: s.line })));
+    return { ...c, lane, row, line, color: LANE_COLORS[line % LANE_COLORS.length], parentLines };
   });
 
+  // 按线定位：某一行上这条线（line）追踪的父提交（hash）位于哪条泳道
+  const laneAt = (row, hash, line) => {
+    const s = snaps[row];
+    if (!s) return -1;
+    return s.findIndex((x) => x && x.hash === hash && x.line === line);
+  };
+
   // 父提交尚未加载：沿预留泳道把线画到列表底，加载后自动接上（Sourcetree 同款）
-  const pending = {};
-  active.forEach((s, i) => { if (s && s.hash) pending[s.hash] = { lane: i, line: s.line }; });
   const edges = [];
   let maxLane = 0;
   const push = (e) => {
@@ -189,15 +194,15 @@ export function layoutGraph(commits, curLineExists = false) {
       const p = c.parents[pi];
       const loaded = rowOf[p] !== undefined;
       const endRow = loaded ? rowOf[p] : commits.length;
-      const line = loaded ? (pi === 0 ? c.line : lineOf[p]) : (pending[p] ? pending[p].line : c.line);
-      const color = LANE_COLORS[line % LANE_COLORS.length];
-      // 竖直段跟随预留槽位的实际泳道（空槽回收/侧线插入会移动槽位），移位处分段拐弯
+      const edgeLine = c.parentLines[pi];
+      const color = LANE_COLORS[edgeLine % LANE_COLORS.length];
+      // 竖直段跟随这条线在各行的实际泳道（空槽回收/侧线插入会移动槽位），移位处分段拐弯
       let segStart = c.row;
       let fromLane = c.lane;
-      let pass = snaps[c.row].indexOf(p);
+      let pass = laneAt(c.row, p, edgeLine);
       if (pass === -1) pass = c.lane;
       for (let r = c.row + 1; r < endRow; r++) {
-        const l = snaps[r].indexOf(p);
+        const l = laneAt(r, p, edgeLine);
         if (l !== -1 && l !== pass) {
           push({ fromRow: segStart, fromLane, toRow: r, toLane: l, passLane: pass, color });
           segStart = r;
@@ -205,7 +210,13 @@ export function layoutGraph(commits, curLineExists = false) {
           pass = l;
         }
       }
-      const toLane = loaded ? placed[endRow].lane : snaps[commits.length - 1].indexOf(p);
+      let toLane;
+      if (loaded) {
+        toLane = placed[endRow].lane;
+      } else {
+        const l = laneAt(commits.length - 1, p, edgeLine);
+        toLane = l !== -1 ? l : pass;
+      }
       push({ fromRow: segStart, fromLane, toRow: endRow, toLane, passLane: pass, color });
     }
   }

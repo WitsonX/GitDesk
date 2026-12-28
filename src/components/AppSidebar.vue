@@ -20,7 +20,7 @@
             </svg>
           </span>
           <svg v-if="store.display.icon" class="folder-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
-          <input v-if="isEditing('f', row.id)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+          <input v-if="isEditing('f', row.id)" class="inline-rename" v-model="editing.value" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                  @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
           <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
           <span class="fside">
@@ -41,7 +41,7 @@
             </svg>
           </span>
           <svg v-if="store.display.icon" class="grp-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></svg>
-          <input v-if="isEditing('g', row.id)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+          <input v-if="isEditing('g', row.id)" class="inline-rename" v-model="editing.value" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                  @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
           <span v-else class="gname" :style="colorStyle(row.key)">{{ row.name }}</span>
           <span class="gcount">{{ row.count }}</span>
@@ -62,7 +62,7 @@
              :data-row-key="row.key"
              @pointerdown="onRowPointerDown($event, row.child ? null : { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
              @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r, child: row.child })">
-          <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
+          <input v-if="isEditing('r', row.r.path)" class="inline-rename" v-model="editing.value" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @click.stop @dblclick.stop @mousedown.stop @pointerdown.stop
                  @keydown.enter.stop="commitEdit" @keydown.esc.stop="cancelEdit" @blur="commitEdit" />
           <template v-else>
             <span v-if="busyKind(row.r) === 'spin'" class="repo-ico repo-spin" @mouseenter="showTip($event, busyTip(row.r))" @mouseleave="tip = null">
@@ -95,16 +95,32 @@
     <div class="tree" @scroll="menu = null; tip = null">
       <div class="tgroup" @click="open.branches = !open.branches">{{ open.branches ? "▾" : "▸" }} 分支</div>
       <template v-if="open.branches">
-        <div class="titem" v-for="b in localBranches" :key="b.name" :class="{ active: b.current }" @click="switchBranch(b)">
+        <div class="titem" v-for="b in localBranches" :key="b.name" :class="{ active: b.current }"
+             @click="selectBranch(b)" @dblclick="switchBranch(b)"
+             :title="b.current ? '当前分支 · 单击在历史列表选中此分支的提交' : '单击：在历史列表选中此分支的提交\n双击：切换到此分支'">
           <span class="glyph">⑂</span>{{ b.name }}
         </div>
       </template>
 
       <div class="tgroup" @click="open.remotes = !open.remotes">{{ open.remotes ? "▾" : "▸" }} 远端</div>
       <template v-if="open.remotes">
-        <div class="titem" v-for="b in remoteBranches" :key="b.name" @click="demo('远端分支 ' + b.name)">
-          <span class="glyph">☁</span>{{ b.name }}
-        </div>
+        <template v-for="row in remoteRows" :key="row.key">
+          <div v-if="row.kind === 'node'" class="titem tnode ttree" :style="{ paddingLeft: remotePad(row) + 'px' }"
+               @click="toggleRemoteNode(row.path)" :title="row.path">
+            <span class="tcaret">{{ row.open ? "▾" : "▸" }}</span>
+            <span class="glyph">
+              <svg v-if="row.depth === 0" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.3 8.4 4.5 4.5 0 0 0 6.5 19h11z" /></svg>
+              <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+            </span>
+            <span class="tlabel">{{ row.name }}</span>
+            <span class="tnum">{{ row.count }}</span>
+          </div>
+          <div v-else class="titem ttree" :style="{ paddingLeft: remotePad(row) + 'px' }"
+               @click="selectRemoteBranch(row.branch)" :title="row.branch + '\n单击：在历史列表选中此远端分支的提交'">
+            <span class="glyph">⑂</span>
+            <span class="tlabel">{{ row.name }}</span>
+          </div>
+        </template>
         <div class="titem" v-if="!remoteBranches.length" style="color:var(--text-3)">（无远端）</div>
       </template>
 
@@ -116,7 +132,11 @@
 
       <div class="tgroup" @click="open.stashes = !open.stashes">{{ open.stashes ? "▾" : "▸" }} 贮藏</div>
       <template v-if="open.stashes">
-        <div class="titem" v-for="(s, i) in store.stashes" :key="i" @click="demo('贮藏 ' + s)"><span class="glyph">🗃</span>{{ s }}</div>
+        <div class="titem" v-for="s in store.stashes" :key="s.reflog"
+             :title="s.reflog + '\n' + s.message + '\n右键：应用 / 删除'"
+             @click="demo('贮藏 ' + s.reflog + '，右键可应用或删除')" @contextmenu.prevent.stop="openStashMenu($event, s)">
+          <span class="glyph">🗃</span><span class="tlabel">{{ s.message }}</span>
+        </div>
         <div class="titem" v-if="!store.stashes.length" style="color:var(--text-3)">（无贮藏）</div>
       </template>
     </div>
@@ -157,11 +177,19 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch } from "../store.js";
+import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, stashAction } from "../store.js";
 import { pickFolder } from "../dialog.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 const PALETTE = ["#dc2626", "#d97706", "#ca8a04", "#059669", "#0891b2", "#2563eb", "#7c3aed", "#db2777"];
+
+// 远端树里已展开的节点路径（远端名或 origin/feature 这类分支前缀），默认全部折叠
+function loadExpandedRemotes() {
+  try {
+    const arr = JSON.parse(localStorage.getItem("gitdesk.expandedRemotes") || "[]");
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
+  } catch { return []; }
+}
 
 export default {
   name: "AppSidebar",
@@ -172,6 +200,7 @@ export default {
       store,
       dragOver: false,
       open: { branches: true, remotes: true, tags: false, stashes: true },
+      expandedRemotes: loadExpandedRemotes(),
       editing: null,
       cursor: "",
       pendingDrag: null,
@@ -181,6 +210,7 @@ export default {
       menu: null,
       tip: null,
       batchPulling: false,
+      branchClickTimer: null,
       palette: PALETTE,
     };
   },
@@ -211,6 +241,7 @@ export default {
     window.removeEventListener("pointerup", this.onPointerUp);
     window.removeEventListener("pointercancel", this.onPointerCancel);
     window.removeEventListener("click", this.onCaptureClick, true);
+    clearTimeout(this.branchClickTimer);
     if (this.unlistenDrop) this.unlistenDrop();
   },
   computed: {
@@ -227,6 +258,44 @@ export default {
     },
     localBranches() { return this.store.branches.filter((b) => b.kind === "local"); },
     remoteBranches() { return this.store.branches.filter((b) => b.kind === "remote"); },
+    // 远端分支按「远端 → 分支路径（/ 分段）」组成树，再摊平成可折叠行
+    remoteRows() {
+      const roots = new Map();
+      for (const b of this.remoteBranches) {
+        const cut = b.name.indexOf("/");
+        // 合法远端分支名一定含 /；不含 / 的多为 origin/HEAD 这类符号引用，不计数也不生成叶子
+        if (cut === -1) continue;
+        const remote = b.name.slice(0, cut);
+        const rest = cut === -1 ? "" : b.name.slice(cut + 1);
+        let top = roots.get(remote);
+        if (!top) { top = { name: remote, children: new Map(), branch: "", count: 0 }; roots.set(remote, top); }
+        top.count++;
+        let node = top;
+        for (const seg of rest.split("/").filter(Boolean)) {
+          let next = node.children.get(seg);
+          if (!next) { next = { name: seg, children: new Map(), branch: "", count: 0 }; node.children.set(seg, next); }
+          next.count++;
+          node = next;
+        }
+        if (node !== top) node.branch = b.name;
+      }
+      const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      const rows = [];
+      const walk = (nodes, depth, parentPath) => {
+        for (const n of [...nodes.values()].sort(byName)) {
+          const path = parentPath ? parentPath + "/" + n.name : n.name;
+          if (n.children.size) {
+            const open = this.expandedRemotes.includes(path);
+            rows.push({ kind: "node", key: "n:" + path, name: n.name, path, count: n.count, depth, open });
+            if (open) walk(n.children, depth + 1, path);
+          } else {
+            rows.push({ kind: "branch", key: "b:" + n.branch, name: n.name, branch: n.branch, depth });
+          }
+        }
+      };
+      walk(roots, 0, "");
+      return rows;
+    },
     finderLabel() { return /Windows/i.test(navigator.userAgent) ? "在资源管理器中打开" : "在访达中打开"; },
     treeRows() {
       const rows = [];
@@ -899,7 +968,26 @@ export default {
       if (!empty && !window.confirm(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`)) return;
       deleteGroup(g.id);
     },
+    // 单击只在历史列表里选中该分支尖端提交（不筛选、不切换）；延迟执行，双击时取消
+    selectBranch(b) {
+      clearTimeout(this.branchClickTimer);
+      this.branchClickTimer = setTimeout(() => {
+        this.branchClickTimer = null;
+        this.selectBranchTip(b.hash);
+      }, 220);
+    },
+    async selectBranchTip(hash) {
+      if (!hash) return;
+      try {
+        if (store.commits.some((c) => c.hash === hash)) await selectCommit(hash);
+        else await revealCommit(hash);
+      } catch (e) {
+        this.toast(typeof e === "string" ? e : (e && e.message) || String(e));
+      }
+    },
     async switchBranch(b) {
+      clearTimeout(this.branchClickTimer);
+      this.branchClickTimer = null;
       if (b.current) return;
       try {
         await checkoutBranch(b.name);
@@ -907,6 +995,51 @@ export default {
       } catch (e) {
         this.toast(typeof e === "string" ? e : (e && e.message) || String(e));
       }
+    },
+    // 远端树行缩进：每层 12px；叶子不留箭头列，仅退一个箭头位（8+5），避免左侧空太多
+    remotePad(row) {
+      const base = 10 + row.depth * 12;
+      return row.kind === "node" ? base : base + 13;
+    },
+    // 贮藏条目：右键菜单提供应用 / 应用并删除 / 删除
+    openStashMenu(e, s) {
+      this.tip = null;
+      const items = [
+        { label: "应用贮藏（保留记录）", act: () => this.stashAct("apply", s) },
+        { label: "应用并删除记录", act: () => this.stashAct("pop", s) },
+        { sep: true },
+        { label: "删除贮藏", danger: true, act: () => this.confirmStashDrop(s) },
+      ];
+      const w = 200, h = items.length * 30 + 20;
+      this.menu = {
+        x: Math.max(6, Math.min(e.clientX, window.innerWidth - w - 8)),
+        y: Math.max(6, Math.min(e.clientY, window.innerHeight - h - 8)),
+        items, target: null, showColors: false,
+      };
+    },
+    async stashAct(action, s) {
+      if (this.store.busy) return;
+      this.store.busy = true;
+      try {
+        this.toast(await stashAction(action, s.reflog));
+      } catch (err) {
+        this.toast(typeof err === "string" ? err : (err && err.message) || String(err));
+      } finally { this.store.busy = false; }
+    },
+    confirmStashDrop(s) {
+      if (!window.confirm(`删除贮藏 ${s.reflog}「${s.message}」？此操作不可恢复。`)) return;
+      this.stashAct("drop", s);
+    },
+    // 远端分支不能双击检出，单击同样只选中其尖端提交
+    selectRemoteBranch(name) {
+      const b = this.store.branches.find((x) => x.kind === "remote" && x.name === name);
+      if (b) this.selectBranchTip(b.hash);
+    },
+    toggleRemoteNode(path) {
+      const set = new Set(this.expandedRemotes);
+      if (set.has(path)) set.delete(path); else set.add(path);
+      this.expandedRemotes = [...set];
+      try { localStorage.setItem("gitdesk.expandedRemotes", JSON.stringify(this.expandedRemotes)); } catch { /* 忽略隐私模式写入失败 */ }
     },
     demo(action) { this.toast(action); },
   },

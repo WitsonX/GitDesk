@@ -84,7 +84,7 @@
     </div>
 
     <div class="commitbox" :class="{ confirming: confirmUndo || !!confirmFile }">
-      <textarea v-model="message" placeholder="提交信息（必填）…"></textarea>
+      <textarea v-model="message" placeholder="提交信息（必填）…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
       <div v-if="confirmUndo" class="commitconfirm">
         <span>撤销上一次提交？改动会保留在暂存区。</span>
         <button class="btn" @click="confirmUndo = false">取消</button>
@@ -97,7 +97,7 @@
       </div>
       <div class="commitrow">
         <label class="commitopt tip-left" :class="{ disabled: !store.commits.length }" data-tip="更改上一次提交（Amend）&#10;把本次更改并入上一次提交，并替换提交信息"><input type="checkbox" v-model="amend" :disabled="!store.commits.length" /> 更改上次</label>
-        <button class="commit-undo tip-left" data-tip="撤销上次提交（Undo）&#10;回退到上一个提交，改动保留在暂存区" :disabled="store.busy || store.commits.length < 2" @click="askUndo">撤销上次</button>
+        <button class="commit-undo tip-left" data-tip="撤销上次提交（Undo）&#10;回退到上一个提交，改动保留在暂存区&#10;已推送到远端的提交会先提示更稳妥的处理方式" :disabled="store.busy || store.commits.length < 2" @click="askUndo">撤销上次</button>
         <button class="btn primary" data-tip="提交（Commit）&#10;把暂存区的更改提交到当前分支" :disabled="store.busy" @click="commit">提交</button>
         <button class="btn primary tip-right" :data-tip="store.repo && !store.repo.has_remote ? '提交并推送（Commit &amp; Push）\n当前仓库未配置远端' : '提交并推送（Commit &amp; Push）\n先提交暂存区的更改，再把当前分支推送到远端'" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="commitAndPush">提交并推送</button>
       </div>
@@ -132,7 +132,7 @@
 </template>
 
 <script>
-import { store, stagedFiles, unstagedFiles, untrackedFiles, stage, unstage, selectFile, doCommit, doPush, undoLastCommit, openIn, ignorePaths, stopTracking, removePaths, resetPaths, copyText } from "../store.js";
+import { store, stagedFiles, unstagedFiles, untrackedFiles, stage, unstage, selectFile, doCommit, doPush, undoLastCommit, revertCommit, getPushedInfo, showSyncPrompt, openIn, ignorePaths, stopTracking, removePaths, resetPaths, copyText } from "../store.js";
 import { invoke } from "@tauri-apps/api/core";
 import { SORTS, VIEWS, sortLabel, sortFiles } from "../filelist.js";
 import { statusLabel } from "../gitutil.js";
@@ -159,7 +159,7 @@ export default {
   inject: ["toast"],
   data() {
     return {
-      store, message: "", amend: false,
+      store, message: "", amend: false, skipAmendCheck: false,
       sort: readPref("gitdesk.fileSort", "path"),
       view: readPref("gitdesk.fileView", "single"),
       stageView: readPref("gitdesk.stageView", "fluid"),
@@ -218,10 +218,35 @@ export default {
   watch: {
     "store.commitTrigger"() { this.commit(); },
     async amend(val) {
-      if (!val) return;
+      if (!val) { this.skipAmendCheck = false; return; }
+      if (this.skipAmendCheck) { this.skipAmendCheck = false; return; }
       if (!this.store.commits.length) {
         this.amend = false;
         this.toast("当前仓库还没有提交，无法更改上一次提交");
+        return;
+      }
+      const prevMessage = this.message;
+      const info = await getPushedInfo();
+      if (!this.amend) return;
+      if (info && info.pushed) {
+        // 已推送的提交被 amend 后会换哈希，先提醒并给出安全选项
+        this.amend = false;
+        this.message = prevMessage;
+        this.store.rewritePrompt = {
+          kind: "amend",
+          ...info,
+          confirm: async () => {
+            const msg = await invoke("head_message");
+            this.message = msg;
+            this.skipAmendCheck = true;
+            this.amend = true;
+          },
+          safe: () => {
+            this.amend = false;
+            this.message = prevMessage;
+            this.toast("已改为新增提交，请填写新的提交信息");
+          },
+        };
         return;
       }
       try {
@@ -252,6 +277,7 @@ export default {
       this.rowMenu = null;
       this.confirmUndo = false;
       this.confirmFile = null;
+      this.skipAmendCheck = false;
     },
   },
   mounted() {
@@ -833,19 +859,61 @@ export default {
         this.amend = false;
       } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; }
     },
-    askUndo() {
+    async askUndo() {
       if (this.store.busy) return;
       this.rowMenu = null;
+      const info = await getPushedInfo();
+      if (info && info.pushed) {
+        // 已推送到远端：提醒“仅本地撤销”的影响，并把回滚并推送作为推荐路径
+        this.store.rewritePrompt = {
+          kind: "undo",
+          ...info,
+          confirm: async () => { await this.performUndo(true); },
+          safe: async () => { await this.revertAndPush(info.hash); },
+        };
+        return;
+      }
       this.confirmUndo = true;
     },
     async undoLast() {
+      await this.performUndo(false);
+    },
+    async performUndo(fromPushed) {
       if (this.store.busy) return;
       this.confirmUndo = false;
       this.store.busy = true;
       try {
         const hash = await undoLastCommit();
-        this.toast("已撤销提交 " + hash + "，改动保留在暂存区");
-      } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; }
+        this.toast("已在本地撤销提交 " + hash + "，改动保留在暂存区" + (fromPushed ? "；远端仍保留该提交" : ""));
+      } catch (e) {
+        if (fromPushed) throw e; // 由提醒弹窗统一提示
+        this.toast(String(e));
+      } finally { this.store.busy = false; }
+    },
+    async revertAndPush(hash) {
+      if (this.store.busy) return;
+      this.store.busy = true;
+      let short = "";
+      try {
+        short = await revertCommit(hash);
+      } catch (e) {
+        this.store.busy = false;
+        throw e; // 由提醒弹窗统一提示
+      }
+      try {
+        this.store.netOp = "push";
+        const res = await doPush(false);
+        if (res && res.needsAuth) { this.toast("已创建回滚提交 " + short + "，推送需要登录"); return; }
+        if (res && res.ok) { this.toast("已创建回滚提交 " + short + " 并推送"); return; }
+        if (res && res.code === "rejected") {
+          this.toast("已创建回滚提交 " + short + "，但远端有新提交，请先同步再推送");
+          await showSyncPrompt("rejected", { autoPush: true });
+          return;
+        }
+        this.toast("已创建回滚提交 " + short + "，但推送失败：" + ((res && res.message) || "未知错误"));
+      } catch (e) {
+        this.toast("已创建回滚提交 " + short + "，但推送失败：" + e);
+      } finally { this.store.busy = false; this.store.netOp = null; }
     },
     async commitAndPush() {
       if (!this.store.repo || !this.store.repo.has_remote) { this.toast("当前仓库未配置远端，无法提交并推送"); return; }
@@ -858,12 +926,21 @@ export default {
         this.message = "";
         this.amend = false;
         this.store.netOp = "push";
-        const res = await doPush();
+        const res = await doPush(false);
         if (res && res.needsAuth) {
           this.toast("已提交 " + hash + "，推送需要登录");
           return;
         }
-        this.toast("已提交并推送 " + hash);
+        if (res && res.ok) {
+          this.toast("已提交并推送 " + hash);
+          return;
+        }
+        if (res && res.code === "rejected") {
+          this.toast("已提交 " + hash + "，但远端有新提交，请先同步再推送");
+          await showSyncPrompt("rejected", { autoPush: true });
+          return;
+        }
+        this.toast("已提交 " + hash + "，但推送失败：" + ((res && res.message) || "未知错误"));
       } catch (e) {
         this.toast(hash ? "已提交 " + hash + "，但推送失败：" + e : String(e));
       } finally { this.store.busy = false; this.store.netOp = null; }

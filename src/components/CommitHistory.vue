@@ -119,6 +119,13 @@ export default {
   },
   watch: {
     "store.repo"() { this.menu = null; this.fMenu = null; this.dialog = null; },
+    "store.selectedCommit"() {
+      // 侧边栏/搜索等外部来源选中提交时，把选中行滚动到可见
+      this.$nextTick(() => {
+        const el = this.$el.querySelector(".crow.selected");
+        if (el) el.scrollIntoView({ block: "nearest" });
+      });
+    },
     "store.commits.length"() {
       this.$nextTick(() => {
         const el = this.$refs.historyBody;
@@ -294,8 +301,13 @@ export default {
     },
     badges(c) {
       const list = refBadges(c.refs);
-      if (store.repo && store.repo.ahead > 0 && this.isHeadCommit(c)) {
-        list.push({ type: "ahead", text: "超前" + store.repo.ahead + "个版本" });
+      if (store.repo && this.isHeadCommit(c)) {
+        if (store.repo.behind > 0) {
+          list.push({ type: "behind", text: "落后" + store.repo.behind + "个版本" });
+        }
+        if (store.repo.ahead > 0) {
+          list.push({ type: "ahead", text: "超前" + store.repo.ahead + "个版本" });
+        }
       }
       return list;
     },

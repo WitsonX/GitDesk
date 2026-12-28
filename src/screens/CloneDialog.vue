@@ -13,13 +13,13 @@
           <div v-if="tab === 'clone'">
             <div class="field">
               <label>源 URL <span class="req">*</span></label>
-              <input class="input mono" v-model="url" placeholder="https://… 或 git@… 或本地路径" />
+              <input class="input mono" v-model="url" placeholder="https://… 或 git@… 或本地路径" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
               <div class="hint">支持 HTTPS / SSH / 本地路径</div>
             </div>
             <div class="field">
               <label>目标路径 <span class="req">*</span></label>
               <div class="with-btn">
-                <input class="input mono" v-model="dest" placeholder="克隆到的文件夹" />
+                <input class="input mono" v-model="dest" placeholder="克隆到的文件夹" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
                 <button type="button" class="btn" @click="pick">浏览…</button>
               </div>
             </div>
@@ -37,13 +37,13 @@
             <div class="field">
               <label>目标路径 <span class="req">*</span></label>
               <div class="with-btn">
-                <input class="input mono" v-model="dest" placeholder="新仓库文件夹" />
+                <input class="input mono" v-model="dest" placeholder="新仓库文件夹" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
                 <button type="button" class="btn" @click="pick">浏览…</button>
               </div>
             </div>
             <div class="field">
               <label>初始分支</label>
-              <input class="input mono" v-model="branch" />
+              <input class="input mono" v-model="branch" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
             </div>
           </div>
 
@@ -51,7 +51,7 @@
             <div class="field">
               <label>本地仓库路径 <span class="req">*</span></label>
               <div class="with-btn">
-                <input class="input mono" v-model="dest" placeholder="选择已存在的 Git 仓库文件夹" />
+                <input class="input mono" v-model="dest" placeholder="选择已存在的 Git 仓库文件夹" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
                 <button type="button" class="btn" @click="pick">浏览…</button>
               </div>
               <div class="hint">文件夹需已包含 .git；添加后进入主窗口</div>

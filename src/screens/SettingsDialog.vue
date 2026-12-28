@@ -26,7 +26,7 @@
             </div>
             <div v-if="prefs.editor === 'custom'" class="set-row">
               <div class="txt">自定义编辑器命令<div class="d">应用名（如 Nova）或命令行；{path} 代表路径，省略则自动追加</div></div>
-              <input class="input mono" style="width: 260px" v-model="prefs.editorCustom" placeholder="如 Nova 或 code -r {path}" />
+              <input class="input mono" style="width: 260px" v-model="prefs.editorCustom" placeholder="如 Nova 或 code -r {path}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
             </div>
           </div>
 
@@ -50,7 +50,7 @@
             <h3>Git</h3>
             <div class="set-row">
               <div class="txt">默认分支名<div class="d">新建仓库时的初始分支</div></div>
-              <input class="input mono" v-model="prefs.defaultBranch" />
+              <input class="input mono" v-model="prefs.defaultBranch" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
             </div>
             <div class="set-row">
               <div class="txt">拉取策略<div class="d">「拉取」按钮的默认行为（ forthcoming）</div></div>

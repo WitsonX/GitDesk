@@ -18,11 +18,11 @@
           <template v-if="supported">
             <div class="field">
               <label>用户名 <span class="req">*</span></label>
-              <input ref="user" class="input" v-model="username" placeholder="远端账号" autocomplete="username" />
+              <input ref="user" class="input" v-model="username" placeholder="远端账号" autocomplete="username" autocorrect="off" autocapitalize="off" spellcheck="false" />
             </div>
             <div class="field" style="margin-bottom:0">
               <label>密码 / 令牌 <span class="req">*</span></label>
-              <input class="input" type="password" v-model="password" placeholder="密码或访问令牌" autocomplete="current-password" />
+              <input class="input" type="password" v-model="password" placeholder="密码或访问令牌" autocomplete="current-password" autocorrect="off" autocapitalize="off" spellcheck="false" />
             </div>
           </template>
         </div>

@@ -14,7 +14,7 @@
           </div>
           <div class="field" style="margin-bottom:0">
             <label>初始分支</label>
-            <input class="input mono" v-model="branch" placeholder="main" />
+            <input class="input mono" v-model="branch" placeholder="main" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
             <div class="hint">创建后立即打开该仓库</div>
           </div>
         </div>

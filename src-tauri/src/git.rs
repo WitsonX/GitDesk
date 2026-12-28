@@ -82,6 +82,159 @@ fn repo_path(state: &AppState) -> Result<PathBuf, String> {
     state.repo.lock().unwrap().clone().ok_or_else(|| "尚未打开仓库".to_string())
 }
 
+#[derive(Debug, Clone)]
+struct NetFailure {
+    code: String,
+    message: String,
+    detail: String,
+}
+
+impl NetFailure {
+    fn new(code: &str, message: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { code: code.to_string(), message: message.into(), detail: detail.into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncResult {
+    pub ok: bool,
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl SyncResult {
+    fn ok(message: impl Into<String>) -> Self {
+        Self { ok: true, code: "ok".to_string(), message: message.into(), detail: None }
+    }
+
+    fn from_failure(f: NetFailure) -> Self {
+        Self {
+            ok: false,
+            code: f.code,
+            message: f.message,
+            detail: if f.detail.is_empty() { None } else { Some(f.detail) },
+        }
+    }
+}
+
+fn sync_outcome(result: Result<String, NetFailure>) -> SyncResult {
+    match result {
+        Ok(m) => SyncResult::ok(m),
+        Err(e) => SyncResult::from_failure(e),
+    }
+}
+
+fn classify_net_failure(stderr: &str) -> NetFailure {
+    let raw = stderr.trim().to_string();
+    let lower = raw.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
+
+    if has(&[
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "authentication failed",
+        "invalid username or password",
+        "returned error: 401",
+        "http basic: access denied",
+        "remote: unauthorized",
+        "permission denied (publickey)",
+        "host key verification failed",
+    ]) {
+        return NetFailure::new(
+            "auth",
+            "远端需要登录：请输入账号密码后重试，或把远程地址改为 SSH",
+            raw,
+        );
+    }
+    if has(&[
+        "not possible to fast-forward",
+        "need to specify how to reconcile divergent branches",
+    ]) {
+        return NetFailure::new(
+            "diverged",
+            "本地与远端已分叉，请选择「变基后同步」或「合并后同步」",
+            raw,
+        );
+    }
+    if has(&[
+        "non-fast-forward",
+        "fetch first",
+        "updates were rejected",
+        "failed to push some refs",
+        "tip of your current branch is behind",
+        "remote contains work that you do",
+        "cannot lock ref",
+    ]) {
+        return NetFailure::new(
+            "rejected",
+            "远端有新提交，当前推送已被拒绝，请先同步远端提交",
+            raw,
+        );
+    }
+    if has(&[
+        "conflict",
+        "could not apply",
+        "automatic merge failed",
+        "fix conflicts",
+        "unmerged files",
+        "you have not concluded your merge",
+        "you must edit all merge conflicts",
+        "resolve your current index",
+        "after resolving the conflicts",
+        "unresolved conflict",
+        "no changes - did you forget to use 'git add'",
+    ]) {
+        return NetFailure::new(
+            "conflict",
+            "存在未解决的冲突，请解决并暂存冲突文件后继续，或中止本次操作",
+            raw,
+        );
+    }
+    if has(&[
+        "your local changes would be overwritten",
+        "cannot pull with rebase",
+        "cannot rebase",
+        "please commit your changes or stash them",
+        "you have unstaged changes",
+        "your index contains uncommitted changes",
+        "overwritten by checkout",
+        "would be overwritten by merge",
+    ]) {
+        return NetFailure::new(
+            "dirty",
+            "工作区有未提交的更改，请先提交或暂存后再同步",
+            raw,
+        );
+    }
+    if has(&[
+        "has no upstream branch",
+        "no upstream branch",
+        "no tracking information",
+        "no upstream configured",
+        "there is no tracking information",
+    ]) {
+        return NetFailure::new("no_upstream", "当前分支尚未关联远端分支，无法拉取或推送", raw);
+    }
+    if has(&[
+        "could not resolve host",
+        "failed to connect",
+        "couldn't connect to server",
+        "connection refused",
+        "operation timed out",
+        "connection timed out",
+        "network is unreachable",
+        "could not read from remote repository",
+        "the remote end hung up unexpectedly",
+    ]) {
+        return NetFailure::new("network", "无法连接远端：请检查网络和远程地址", raw);
+    }
+    let friendly = friendly_net_error(&raw);
+    NetFailure::new("other", friendly, raw)
+}
+
 fn friendly_net_error(stderr: &str) -> String {
     let s = stderr.trim();
     let lower = s.to_lowercase();
@@ -115,7 +268,7 @@ fn friendly_net_error(stderr: &str) -> String {
     s.to_string()
 }
 
-fn run_git_net(repo: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+fn run_git_net_raw(repo: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<String, NetFailure> {
     let mut cmd = git_command();
     cmd.arg("-c").arg("core.quotepath=false");
     if let Some(p) = repo {
@@ -123,11 +276,17 @@ fn run_git_net(repo: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<
     }
     cmd.args(args);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    // 不允许 git 弹出编辑器卡住命令（merge --continue / rebase --continue 等）
+    cmd.env("GIT_EDITOR", "true");
+    cmd.env("GIT_SEQUENCE_EDITOR", "true");
+    cmd.env("GIT_MERGE_AUTOEDIT", "no");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("无法启动 git：{e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| NetFailure::new("other", format!("无法启动 git：{e}"), ""))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
@@ -136,18 +295,58 @@ fn run_git_net(repo: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("操作超时（{timeout_secs} 秒）：网络不可达或需要登录凭据"));
+                    return Err(NetFailure::new(
+                        "network",
+                        format!("操作超时（{timeout_secs} 秒）：网络不可达或需要登录凭据"),
+                        "",
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(format!("git 执行失败：{e}")),
+            Err(e) => return Err(NetFailure::new("other", format!("git 执行失败：{e}"), "")),
         }
     }
-    let out = child.wait_with_output().map_err(|e| format!("读取 git 输出失败：{e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| NetFailure::new("other", format!("读取 git 输出失败：{e}"), ""))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(friendly_net_error(&String::from_utf8_lossy(&out.stderr)))
+        // rebase --continue 等命令会把错误写到 stdout，分类时合并两路输出
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        Err(classify_net_failure(&text))
+    }
+}
+
+fn run_git_net(repo: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    run_git_net_raw(repo, args, timeout_secs).map_err(|e| e.message)
+}
+
+// 本地操作（rebase/merge 继续或中止）也带上编辑器环境，失败时沿用同一套错误分类
+fn run_git_action(repo: &Path, args: &[&str]) -> Result<String, NetFailure> {
+    let mut cmd = git_command();
+    cmd.arg("-c").arg("core.quotepath=false");
+    cmd.arg("-C").arg(repo);
+    cmd.args(args);
+    cmd.env("GIT_EDITOR", "true");
+    cmd.env("GIT_SEQUENCE_EDITOR", "true");
+    cmd.env("GIT_MERGE_AUTOEDIT", "no");
+    let out = cmd
+        .output()
+        .map_err(|e| NetFailure::new("other", format!("无法启动 git：{e}"), ""))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        Err(classify_net_failure(&text))
     }
 }
 
@@ -169,8 +368,23 @@ pub struct RepoSummary {
     pub behind: u32,
     pub changes: usize,
     pub merging: bool,
+    pub rebasing: bool,
     pub has_remote: bool,
     pub detached: bool,
+    /// 仓库状态指纹：HEAD、分支/远端/标签引用、工作区状态、合并/变基标记的摘要。
+    /// 用于前端在窗口重新获得焦点时判断仓库是否被外部工具（SourceTree、终端）改动。
+    pub rev: String,
+}
+
+fn repo_rev_digest(parts: &[&str]) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    for p in parts {
+        p.hash(&mut h);
+        0xffu8.hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
 }
 
 fn summarize(repo: &Path) -> Result<RepoSummary, String> {
@@ -205,12 +419,26 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
 
     let status = run_git(Some(top_path), &["status", "--porcelain", "--untracked-files=all"])?;
     let changes = status.lines().filter(|l| !l.trim().is_empty()).count();
-    let merging = top_path.join(".git").join("MERGE_HEAD").exists();
+    let merging = is_merging(top_path);
+    let rebasing = is_rebasing(top_path);
     let has_remote = run_git(Some(top_path), &["remote"])
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
+    let head_hash = run_git(Some(top_path), &["rev-parse", "HEAD"]).unwrap_or_default();
+    let refs_now = run_git(
+        Some(top_path),
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags"],
+    )
+    .unwrap_or_default();
+    let rev = repo_rev_digest(&[
+        head_hash.trim(),
+        refs_now.trim(),
+        status.trim(),
+        if merging { "m" } else { "" },
+        if rebasing { "r" } else { "" },
+    ]);
 
-    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging, has_remote, detached })
+    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging, rebasing, has_remote, detached, rev })
 }
 
 #[tauri::command]
@@ -1204,22 +1432,34 @@ pub struct BranchInfo {
     pub name: String,
     pub kind: String,
     pub current: bool,
+    /// 分支尖端提交哈希，用于侧边栏单击时在历史列表中定位并选中
+    pub hash: String,
+}
+
+/// 解析 for-each-ref 输出；refname 全名用于过滤 `refs/remotes/origin/HEAD` 这类符号引用
+/// （它的 refname:short 恰好是 "origin"，用短名判断 `ends_with("/HEAD")` 会漏掉）。
+fn parse_branch_lines(out: &str, kind: &str, result: &mut Vec<BranchInfo>) {
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 4 { continue; }
+        if f[0].ends_with("/HEAD") { continue; }
+        result.push(BranchInfo {
+            name: f[1].to_string(),
+            kind: kind.to_string(),
+            current: f[3].trim() == "*",
+            hash: f[2].to_string(),
+        });
+    }
 }
 
 #[tauri::command]
 pub fn branches(state: tauri::State<AppState>) -> Result<Vec<BranchInfo>, String> {
     let repo = repo_path(&state)?;
-    let fmt = "%(refname:short)%09%(objectname)%09%(HEAD)";
+    let fmt = "%(refname)%09%(refname:short)%09%(objectname)%09%(HEAD)";
     let mut result = Vec::new();
     for (refdir, kind) in [("refs/heads", "local"), ("refs/remotes", "remote")] {
         let out = run_git(Some(&repo), &["for-each-ref", refdir, &format!("--format={fmt}")])?;
-        for line in out.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() < 3 { continue; }
-            let name = f[0].to_string();
-            if name.ends_with("/HEAD") { continue; }
-            result.push(BranchInfo { name, kind: kind.to_string(), current: f[2].trim() == "*" });
-        }
+        parse_branch_lines(&out, kind, &mut result);
     }
     Ok(result)
 }
@@ -1231,11 +1471,84 @@ pub fn tags(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
     Ok(out.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
 }
 
+#[derive(Serialize)]
+pub struct StashInfo {
+    /// stash@{0} 这类引用，供 apply / pop / drop 定位
+    pub reflog: String,
+    pub message: String,
+}
+
+fn stash_err(stderr: &str) -> String {
+    let s = friendly_net_error(stderr);
+    if s.to_lowercase().contains("conflict") {
+        format!("应用贮藏时发生冲突，请先解决冲突（贮藏记录仍保留）\n{s}")
+    } else {
+        s
+    }
+}
+
+fn stash_list_in(repo: &Path) -> Result<Vec<StashInfo>, String> {
+    let out = run_git(Some(repo), &["stash", "list", "--pretty=format:%gd%x1f%gs"])?;
+    Ok(out.lines().filter_map(|line| {
+        let mut it = line.split('\x1f');
+        let reflog = it.next().unwrap_or("").trim().to_string();
+        let message = it.next().unwrap_or("").trim().to_string();
+        if reflog.is_empty() { None } else { Some(StashInfo { reflog, message }) }
+    }).collect())
+}
+
+fn stash_save_in(repo: &Path, message: Option<&str>) -> Result<String, String> {
+    let msg = message.map(str::trim).filter(|m| !m.is_empty());
+    let mut args: Vec<&str> = vec!["stash", "push"];
+    if let Some(m) = msg { args.push("-m"); args.push(m); }
+    let out = run_git(Some(repo), &args).map_err(|e| stash_err(&e))?;
+    if out.contains("No local changes to save") {
+        return Ok("工作区没有改动，无需贮藏".to_string());
+    }
+    Ok(match msg {
+        Some(m) => format!("已贮藏工作区更改：{m}"),
+        None => "已贮藏工作区更改".to_string(),
+    })
+}
+
+fn stash_action_in(repo: &Path, action: &str, reflog: &str) -> Result<String, String> {
+    let verb = match action {
+        "apply" => "apply",
+        "pop" => "pop",
+        "drop" => "drop",
+        _ => return Err("未知的贮藏操作".to_string()),
+    };
+    run_git(Some(repo), &["stash", verb, reflog]).map_err(|e| stash_err(&e))?;
+    Ok(match action {
+        "apply" => format!("已应用贮藏 {reflog}（记录仍保留）"),
+        "pop" => format!("已应用并删除贮藏 {reflog}"),
+        _ => format!("已删除贮藏 {reflog}"),
+    })
+}
+
 #[tauri::command]
-pub fn stashes(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
-    let repo = repo_path(&state)?;
-    let out = run_git(Some(&repo), &["stash", "list", "--pretty=format:%s"])?;
-    Ok(out.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
+pub fn stashes(state: tauri::State<AppState>) -> Result<Vec<StashInfo>, String> {
+    stash_list_in(&repo_path(&state)?)
+}
+
+#[tauri::command]
+pub fn stash_save(state: tauri::State<AppState>, message: Option<String>) -> Result<String, String> {
+    stash_save_in(&repo_path(&state)?, message.as_deref())
+}
+
+#[tauri::command]
+pub fn stash_apply(state: tauri::State<AppState>, reflog: String) -> Result<String, String> {
+    stash_action_in(&repo_path(&state)?, "apply", &reflog)
+}
+
+#[tauri::command]
+pub fn stash_pop(state: tauri::State<AppState>, reflog: String) -> Result<String, String> {
+    stash_action_in(&repo_path(&state)?, "pop", &reflog)
+}
+
+#[tauri::command]
+pub fn stash_drop(state: tauri::State<AppState>, reflog: String) -> Result<String, String> {
+    stash_action_in(&repo_path(&state)?, "drop", &reflog)
 }
 
 #[tauri::command]
@@ -1251,32 +1564,269 @@ pub async fn fetch_repo(path: String) -> Result<String, String> {
     run_git_net_async(Some(repo), vec!["fetch".into(), "--all".into(), "--prune".into()], NET_TIMEOUT_SECS).await
 }
 
-fn pull_local(repo: &Path, reattach: bool) -> Result<String, String> {
+fn git_absolute_dir(repo: &Path) -> Option<PathBuf> {
+    let out = run_git(Some(repo), &["rev-parse", "--absolute-git-dir"]).ok()?;
+    let s = out.trim();
+    if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+}
+
+fn git_state_exists(repo: &Path, name: &str) -> bool {
+    git_absolute_dir(repo).map(|d| d.join(name).exists()).unwrap_or(false)
+}
+
+fn is_rebasing(repo: &Path) -> bool {
+    git_state_exists(repo, "rebase-merge") || git_state_exists(repo, "rebase-apply")
+}
+
+fn is_merging(repo: &Path) -> bool {
+    git_state_exists(repo, "MERGE_HEAD")
+}
+
+fn current_branch_name(repo: &Path) -> String {
+    if is_detached(repo) { return "分离 HEAD".to_string(); }
+    run_git(Some(repo), &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+// (本地分支, 上游跟踪分支)；分离 HEAD 时取指向同一提交且配置了上游的本地分支
+fn upstream_info(repo: &Path) -> Option<(String, String)> {
+    if is_detached(repo) {
+        return detached_tracking_branch(repo);
+    }
+    let branch = current_branch_name(repo);
+    if branch.is_empty() || branch == "分离 HEAD" { return None; }
+    let up = run_git(Some(repo), &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .ok()?
+        .trim()
+        .to_string();
+    if up.is_empty() { None } else { Some((branch, up)) }
+}
+
+fn pull_local_strategy(repo: &Path, strategy: &str, reattach: bool) -> Result<String, NetFailure> {
     if is_detached(repo) {
         if !reattach {
-            return Err("当前处于分离 HEAD，请先切换到本地分支后再拉取".to_string());
+            return Err(NetFailure::new("detached", "当前处于分离 HEAD，请先切换到本地分支后再拉取", ""));
         }
         let Some((branch, _)) = detached_tracking_branch(repo) else {
-            return Err("当前处于分离 HEAD，且当前提交不属于任何本地分支，请先手动切换到分支后再拉取".to_string());
+            return Err(NetFailure::new(
+                "detached",
+                "当前处于分离 HEAD，且当前提交不属于任何本地分支，请先手动切换到分支后再拉取",
+                "",
+            ));
         };
         // HEAD 与该分支指向同一提交，切回分支不改动工作区文件
-        run_git(Some(repo), &["checkout", &branch]).map_err(|e| format!("切回分支 {branch} 失败：{e}"))?;
+        run_git_action(repo, &["checkout", &branch])
+            .map_err(|e| NetFailure::new(&e.code, format!("切回分支 {branch} 失败：{}", e.message), e.detail))?;
     }
-    run_git_net(Some(repo), &["pull"], NET_TIMEOUT_SECS)
+    let (args, ok_msg): (Vec<&str>, &str) = match strategy.to_ascii_lowercase().as_str() {
+        // 不允许 Git 静默 stash 未提交改动，也不读取用户的全局 pull 策略
+        "rebase" => (vec!["-c", "rebase.autoStash=false", "pull", "--rebase"], "变基同步完成"),
+        "merge" => (vec!["-c", "pull.rebase=false", "pull", "--no-rebase", "--no-edit"], "合并同步完成"),
+        "ff" | "auto" | "" => (vec!["-c", "pull.ff=only", "pull", "--ff-only", "--no-rebase"], "拉取完成"),
+        other => return Err(NetFailure::new("other", format!("不支持的同步方式：{other}"), "")),
+    };
+    run_git_net_raw(Some(repo), &args, NET_TIMEOUT_SECS).map(|_| ok_msg.to_string())
 }
 
 #[tauri::command]
-pub async fn pull(state: tauri::State<'_, AppState>) -> Result<String, String> {
+pub async fn pull(strategy: Option<String>, state: tauri::State<'_, AppState>) -> Result<SyncResult, String> {
     let repo = repo_path(&state)?;
-    tauri::async_runtime::spawn_blocking(move || pull_local(&repo, true))
+    let strategy = strategy.unwrap_or_else(|| "ff".to_string());
+    let outcome = tauri::async_runtime::spawn_blocking(move || pull_local_strategy(&repo, &strategy, true))
         .await
-        .map_err(|e| format!("任务执行失败：{e}"))?
+        .map_err(|e| format!("任务执行失败：{e}"))?;
+    Ok(sync_outcome(outcome))
 }
 
 #[tauri::command]
-pub async fn push(state: tauri::State<'_, AppState>) -> Result<String, String> {
+pub async fn push(force: Option<bool>, state: tauri::State<'_, AppState>) -> Result<SyncResult, String> {
     let repo = repo_path(&state)?;
-    run_git_net_async(Some(repo), vec!["push".into()], NET_TIMEOUT_SECS).await
+    let force = force.unwrap_or(false);
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let args: Vec<&str> = if force {
+            vec!["push", "--force-with-lease"]
+        } else {
+            vec!["push"]
+        };
+        run_git_net_raw(Some(&repo), &args, NET_TIMEOUT_SECS).map(|_| "推送完成".to_string())
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?;
+    Ok(sync_outcome(outcome))
+}
+
+#[derive(Serialize)]
+pub struct SyncCommit {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+}
+
+#[derive(Serialize)]
+pub struct DivergenceInfo {
+    pub branch: String,
+    pub upstream: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub local: Vec<SyncCommit>,
+    pub remote: Vec<SyncCommit>,
+    pub dirty: bool,
+    pub detached: bool,
+    pub has_upstream: bool,
+    pub rebasing: bool,
+    pub merging: bool,
+}
+
+fn read_sync_commits(repo: &Path, range: &str) -> Vec<SyncCommit> {
+    let fmt = "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s";
+    let Ok(out) = run_git(Some(repo), &["log", "-n", "30", fmt, range]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .filter_map(|line| {
+            let mut it = line.splitn(5, '\x1f');
+            let hash = it.next()?.to_string();
+            let short = it.next()?.to_string();
+            let author = it.next()?.to_string();
+            let date = it.next()?.to_string();
+            let subject = it.next().unwrap_or("").to_string();
+            if hash.is_empty() { None } else { Some(SyncCommit { hash, short, subject, author, date }) }
+        })
+        .collect()
+}
+
+fn divergence_info_in(repo: &Path) -> DivergenceInfo {
+    let detached = is_detached(repo);
+    let (branch, upstream, has_upstream) = match upstream_info(repo) {
+        Some((b, u)) => (b, u, true),
+        None => (current_branch_name(repo), String::new(), false),
+    };
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    if has_upstream {
+        if let Ok(s) = run_git(Some(repo), &["rev-list", "--left-right", "--count", &format!("{upstream}...HEAD")]) {
+            let mut it = s.split_whitespace();
+            behind = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            ahead = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        }
+        local = read_sync_commits(repo, &format!("{upstream}..HEAD"));
+        remote = read_sync_commits(repo, &format!("HEAD..{upstream}"));
+    }
+    let dirty = run_git(Some(repo), &["status", "--porcelain", "--untracked-files=all"])
+        .map(|s| s.lines().any(|l| !l.trim().is_empty()))
+        .unwrap_or(false);
+    DivergenceInfo {
+        branch,
+        upstream,
+        ahead,
+        behind,
+        local,
+        remote,
+        dirty,
+        detached,
+        has_upstream,
+        rebasing: is_rebasing(repo),
+        merging: is_merging(repo),
+    }
+}
+
+#[tauri::command]
+pub fn divergence_info(state: tauri::State<AppState>) -> Result<DivergenceInfo, String> {
+    let repo = repo_path(&state)?;
+    Ok(divergence_info_in(&repo))
+}
+
+#[derive(Serialize)]
+pub struct PushedInfo {
+    pub pushed: bool,
+    pub branch: String,
+    pub upstream: String,
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+}
+
+fn pushed_info_in(repo: &Path) -> PushedInfo {
+    let hash = run_git(Some(repo), &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    let short = if hash.is_empty() {
+        String::new()
+    } else {
+        run_git(Some(repo), &["rev-parse", "--short", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default()
+    };
+    let subject = if hash.is_empty() {
+        String::new()
+    } else {
+        run_git(Some(repo), &["log", "-1", "--format=%s"]).map(|s| s.trim().to_string()).unwrap_or_default()
+    };
+    match upstream_info(repo) {
+        Some((branch, upstream)) => {
+            // HEAD 已经包含在远端跟踪分支中，说明这次提交（或其后继）已经推送过
+            let pushed = !hash.is_empty()
+                && run_git(Some(repo), &["merge-base", "--is-ancestor", "HEAD", &upstream]).is_ok();
+            PushedInfo { pushed, branch, upstream, hash, short, subject }
+        }
+        None => PushedInfo {
+            pushed: false,
+            branch: current_branch_name(repo),
+            upstream: String::new(),
+            hash,
+            short,
+            subject,
+        },
+    }
+}
+
+#[tauri::command]
+pub fn commit_pushed_info(state: tauri::State<AppState>) -> Result<PushedInfo, String> {
+    let repo = repo_path(&state)?;
+    Ok(pushed_info_in(&repo))
+}
+
+#[tauri::command]
+pub async fn rebase_continue(state: tauri::State<'_, AppState>) -> Result<SyncResult, String> {
+    let repo = repo_path(&state)?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        if !is_rebasing(&repo) {
+            return Err(NetFailure::new("other", "当前没有正在进行的变基操作", ""));
+        }
+        run_git_action(&repo, &["rebase", "--continue"]).map(|_| "变基完成".to_string())
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?;
+    Ok(sync_outcome(outcome))
+}
+
+#[tauri::command]
+pub async fn rebase_abort(state: tauri::State<'_, AppState>) -> Result<SyncResult, String> {
+    let repo = repo_path(&state)?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        if !is_rebasing(&repo) {
+            return Err(NetFailure::new("other", "当前没有正在进行的变基操作", ""));
+        }
+        run_git_action(&repo, &["rebase", "--abort"]).map(|_| "已中止变基，工作区已恢复".to_string())
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?;
+    Ok(sync_outcome(outcome))
+}
+
+#[tauri::command]
+pub async fn merge_continue(state: tauri::State<'_, AppState>) -> Result<SyncResult, String> {
+    let repo = repo_path(&state)?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        if !is_merging(&repo) {
+            return Err(NetFailure::new("other", "当前没有正在进行的合并操作", ""));
+        }
+        run_git_action(&repo, &["merge", "--continue"]).map(|_| "合并完成".to_string())
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?;
+    Ok(sync_outcome(outcome))
 }
 
 #[derive(Serialize)]
@@ -1589,8 +2139,17 @@ fn pull_repo_path(p: &str) -> PullResult {
     if is_detached(&repo) {
         return PullResult { path: p.to_string(), ok: false, error: "当前处于分离 HEAD，请先切换到本地分支后再拉取".to_string() };
     }
-    match run_git_net(Some(&repo), &["pull"], NET_TIMEOUT_SECS) {        Ok(_) => PullResult { path: p.to_string(), ok: true, error: String::new() },
-        Err(e) => PullResult { path: p.to_string(), ok: false, error: e },
+    // 批量拉取只做快进，遇到分叉明确报错，避免在后台产生合并提交或卡在冲突状态
+    match run_git_net_raw(Some(&repo), &["-c", "pull.ff=only", "pull", "--ff-only", "--no-rebase"], NET_TIMEOUT_SECS) {
+        Ok(_) => PullResult { path: p.to_string(), ok: true, error: String::new() },
+        Err(e) => {
+            let error = if e.code == "diverged" {
+                "本地与远端已分叉，请打开仓库后选择「变基后同步」或「合并后同步」".to_string()
+            } else {
+                e.message
+            };
+            PullResult { path: p.to_string(), ok: false, error }
+        }
     }
 }
 
@@ -1686,6 +2245,28 @@ mod tests {
     }
 
     #[test]
+    fn summary_rev_tracks_external_changes() {
+        let dir = temp_repo("summary-rev");
+        let base = summarize(&dir).unwrap().rev;
+        assert!(!base.is_empty());
+        assert_eq!(base, summarize(&dir).unwrap().rev, "无改动时指纹应稳定");
+
+        std::fs::write(dir.join("work.txt"), "wip\n").unwrap();
+        let dirty = summarize(&dir).unwrap().rev;
+        assert_ne!(base, dirty, "工作区改动应改变指纹");
+
+        commit_file(&dir, "work.txt", "done\n", "second");
+        let committed = summarize(&dir).unwrap().rev;
+        assert_ne!(dirty, committed, "新提交应改变指纹");
+
+        run_git(Some(&dir), &["tag", "v1"]).unwrap();
+        let tagged = summarize(&dir).unwrap().rev;
+        assert_ne!(committed, tagged, "标签变动应改变指纹");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn detached_pull_reattaches_branch_and_pulls() {
         let dir = temp_repo("detach-pull-src");
         let bare = std::env::temp_dir().join(format!("gitdesk-test-{}-bare", std::process::id()));
@@ -1707,13 +2288,226 @@ mod tests {
         assert!(is_detached(&dir));
         assert_eq!(summarize(&dir).unwrap().behind, 1);
 
-        pull_local(&dir, true).unwrap();
+        pull_local_strategy(&dir, "ff", true).unwrap();
         assert!(!is_detached(&dir));
         assert_eq!(summarize(&dir).unwrap().branch, "main");
         assert_eq!(summarize(&dir).unwrap().behind, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    fn remote_pair(label: &str) -> (PathBuf, PathBuf) {
+        let local = temp_repo(label);
+        let bare = std::env::temp_dir().join(format!("gitdesk-test-{}-{}-bare", std::process::id(), label));
+        let _ = std::fs::remove_dir_all(&bare);
+        std::fs::create_dir_all(&bare).unwrap();
+        run_git(Some(&bare), &["init", "--bare"]).unwrap();
+        let bare_str = bare.to_string_lossy().to_string();
+        run_git(Some(&local), &["remote", "add", "origin", &bare_str]).unwrap();
+        run_git(Some(&local), &["add", "-A"]).unwrap();
+        run_git(Some(&local), &["commit", "-m", "init: first"]).ok();
+        run_git(Some(&local), &["push", "-u", "origin", "main"]).unwrap();
+        (local, bare)
+    }
+
+    fn clone_peer(bare: &Path, label: &str) -> PathBuf {
+        let peer = std::env::temp_dir().join(format!("gitdesk-test-{}-{}-peer", std::process::id(), label));
+        let _ = std::fs::remove_dir_all(&peer);
+        run_git(None, &["clone", &bare.to_string_lossy(), &peer.to_string_lossy()]).unwrap();
+        run_git(Some(&peer), &["config", "user.email", "p@t.t"]).unwrap();
+        run_git(Some(&peer), &["config", "user.name", "Peer"]).unwrap();
+        peer
+    }
+
+    fn commit_file(repo: &Path, name: &str, body: &str, msg: &str) -> String {
+        std::fs::write(repo.join(name), body).unwrap();
+        run_git(Some(repo), &["add", name]).unwrap();
+        run_git(Some(repo), &["commit", "-m", msg]).unwrap();
+        run_git(Some(repo), &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn divergence_info_and_explicit_pull_strategies() {
+        let (local, bare) = remote_pair("diverge");
+        let peer = clone_peer(&bare, "diverge");
+        commit_file(&peer, "remote.txt", "remote\n", "remote change");
+        run_git(Some(&peer), &["push", "origin", "main"]).unwrap();
+        commit_file(&local, "local.txt", "local\n", "local change");
+        run_git(Some(&local), &["fetch", "origin"]).unwrap();
+
+        let info = divergence_info_in(&local);
+        assert!(info.has_upstream);
+        assert_eq!(info.upstream, "origin/main");
+        assert_eq!((info.ahead, info.behind), (1, 1));
+        assert_eq!(info.local[0].subject, "local change");
+        assert_eq!(info.remote[0].subject, "remote change");
+
+        let err = run_git_net_raw(Some(&local), &["push"], NET_TIMEOUT_SECS).unwrap_err();
+        assert_eq!(err.code, "rejected", "{}", err.detail);
+        let err = pull_local_strategy(&local, "ff", true).unwrap_err();
+        assert_eq!(err.code, "diverged", "{}", err.detail);
+
+        pull_local_strategy(&local, "rebase", true).unwrap();
+        assert!(local.join("remote.txt").exists());
+        assert!(local.join("local.txt").exists());
+        let info = divergence_info_in(&local);
+        assert_eq!((info.ahead, info.behind), (1, 0));
+        assert_eq!(info.remote.len(), 0);
+        run_git_net_raw(Some(&local), &["push"], NET_TIMEOUT_SECS).unwrap();
+        let info = divergence_info_in(&local);
+        assert_eq!((info.ahead, info.behind), (0, 0));
+
+        let _ = std::fs::remove_dir_all(&local);
+        let _ = std::fs::remove_dir_all(&peer);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn merge_strategy_creates_merge_commit() {
+        let (local, bare) = remote_pair("mergepull");
+        let peer = clone_peer(&bare, "mergepull");
+        commit_file(&peer, "remote.txt", "remote\n", "remote change");
+        run_git(Some(&peer), &["push", "origin", "main"]).unwrap();
+        commit_file(&local, "local.txt", "local\n", "local change");
+        run_git(Some(&local), &["fetch", "origin"]).unwrap();
+        pull_local_strategy(&local, "merge", true).unwrap();
+        let parents = run_git(Some(&local), &["rev-list", "--parents", "-n", "1", "HEAD"]).unwrap();
+        assert_eq!(parents.split_whitespace().count(), 3, "应生成一个合并提交：{parents}");
+        let info = divergence_info_in(&local);
+        assert_eq!((info.ahead, info.behind), (2, 0));
+
+        let _ = std::fs::remove_dir_all(&local);
+        let _ = std::fs::remove_dir_all(&peer);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn pushed_info_tracks_unpushed_and_amended_commits() {
+        let (local, bare) = remote_pair("pushedinfo");
+        let head = run_git(Some(&local), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let info = pushed_info_in(&local);
+        assert!(info.pushed);
+        assert_eq!(info.upstream, "origin/main");
+        assert_eq!(info.hash, head);
+
+        let next = commit_file(&local, "next.txt", "next\n", "local only");
+        let info = pushed_info_in(&local);
+        assert!(!info.pushed);
+        assert_eq!(info.hash, next);
+
+        run_git(Some(&local), &["push", "origin", "main"]).unwrap();
+        assert!(pushed_info_in(&local).pushed);
+
+        run_git(Some(&local), &["commit", "--amend", "-m", "local only amended"]).unwrap();
+        let info = pushed_info_in(&local);
+        assert!(!info.pushed, "amend 后 HEAD 不再包含在远端分支中");
+        assert_eq!(info.subject, "local only amended");
+
+        let _ = std::fs::remove_dir_all(&local);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn rebase_conflict_is_classified_and_can_be_aborted() {
+        let (local, bare) = remote_pair("rebaseconflict");
+        let peer = clone_peer(&bare, "rebaseconflict");
+        std::fs::write(peer.join("a.txt"), "peer version\n").unwrap();
+        run_git(Some(&peer), &["add", "a.txt"]).unwrap();
+        run_git(Some(&peer), &["commit", "-m", "peer edits a"]).unwrap();
+        run_git(Some(&peer), &["push", "origin", "main"]).unwrap();
+        std::fs::write(local.join("a.txt"), "local version\n").unwrap();
+        run_git(Some(&local), &["add", "a.txt"]).unwrap();
+        run_git(Some(&local), &["commit", "-m", "local edits a"]).unwrap();
+        run_git(Some(&local), &["fetch", "origin"]).unwrap();
+
+        let err = pull_local_strategy(&local, "rebase", true).unwrap_err();
+        assert_eq!(err.code, "conflict", "{}", err.detail);
+        let sum = summarize(&local).unwrap();
+        assert!(sum.rebasing);
+        assert!(divergence_info_in(&local).rebasing);
+
+        run_git_action(&local, &["rebase", "--abort"]).unwrap();
+        let sum = summarize(&local).unwrap();
+        assert!(!sum.rebasing);
+        assert_eq!((sum.ahead, sum.behind), (1, 1));
+
+        let _ = std::fs::remove_dir_all(&local);
+        let _ = std::fs::remove_dir_all(&peer);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn rebase_conflict_can_be_resolved_and_continued() {
+        let (local, bare) = remote_pair("rebasecontinue");
+        let peer = clone_peer(&bare, "rebasecontinue");
+        std::fs::write(peer.join("a.txt"), "peer version\n").unwrap();
+        run_git(Some(&peer), &["add", "a.txt"]).unwrap();
+        run_git(Some(&peer), &["commit", "-m", "peer edits a"]).unwrap();
+        run_git(Some(&peer), &["push", "origin", "main"]).unwrap();
+        std::fs::write(local.join("a.txt"), "local version\n").unwrap();
+        run_git(Some(&local), &["add", "a.txt"]).unwrap();
+        run_git(Some(&local), &["commit", "-m", "local edits a"]).unwrap();
+        run_git(Some(&local), &["fetch", "origin"]).unwrap();
+
+        let err = pull_local_strategy(&local, "rebase", true).unwrap_err();
+        assert_eq!(err.code, "conflict");
+        // 未解决时继续变基仍应报告冲突，不能误判为成功
+        let again = run_git_action(&local, &["rebase", "--continue"]).unwrap_err();
+        assert_eq!(again.code, "conflict", "{}", again.detail);
+
+        std::fs::write(local.join("a.txt"), "resolved\n").unwrap();
+        run_git(Some(&local), &["add", "a.txt"]).unwrap();
+        run_git_action(&local, &["rebase", "--continue"]).unwrap();
+        let sum = summarize(&local).unwrap();
+        assert!(!sum.rebasing);
+        assert_eq!((sum.ahead, sum.behind), (1, 0));
+        let msg = run_git(Some(&local), &["log", "-1", "--format=%s"]).unwrap();
+        assert_eq!(msg.trim(), "local edits a");
+
+        let _ = std::fs::remove_dir_all(&local);
+        let _ = std::fs::remove_dir_all(&peer);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn merge_conflict_can_be_resolved_and_continued() {
+        let (local, bare) = remote_pair("mergecontinue");
+        let peer = clone_peer(&bare, "mergecontinue");
+        std::fs::write(peer.join("a.txt"), "peer version\n").unwrap();
+        run_git(Some(&peer), &["add", "a.txt"]).unwrap();
+        run_git(Some(&peer), &["commit", "-m", "peer edits a"]).unwrap();
+        run_git(Some(&peer), &["push", "origin", "main"]).unwrap();
+        std::fs::write(local.join("a.txt"), "local version\n").unwrap();
+        run_git(Some(&local), &["add", "a.txt"]).unwrap();
+        run_git(Some(&local), &["commit", "-m", "local edits a"]).unwrap();
+        run_git(Some(&local), &["fetch", "origin"]).unwrap();
+
+        let err = pull_local_strategy(&local, "merge", true).unwrap_err();
+        assert_eq!(err.code, "conflict", "{}", err.detail);
+        assert!(summarize(&local).unwrap().merging);
+        let again = run_git_action(&local, &["merge", "--continue"]).unwrap_err();
+        assert_eq!(again.code, "conflict", "{}", again.detail);
+
+        std::fs::write(local.join("a.txt"), "resolved\n").unwrap();
+        run_git(Some(&local), &["add", "a.txt"]).unwrap();
+        run_git_action(&local, &["merge", "--continue"]).unwrap();
+        let sum = summarize(&local).unwrap();
+        assert!(!sum.merging);
+        assert_eq!((sum.ahead, sum.behind), (2, 0));
+
+        let _ = std::fs::remove_dir_all(&local);
+        let _ = std::fs::remove_dir_all(&peer);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn classifies_common_git_failures() {
+        assert_eq!(classify_net_failure("! [rejected] main -> main (non-fast-forward)").code, "rejected");
+        assert_eq!(classify_net_failure("fatal: Need to specify how to reconcile divergent branches").code, "diverged");
+        assert_eq!(classify_net_failure("CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed").code, "conflict");
+        assert_eq!(classify_net_failure("error: Your local changes to the following files would be overwritten by merge").code, "dirty");
+        assert_eq!(classify_net_failure("fatal: Authentication failed for 'https://example.com/x.git'").code, "auth");
     }
 
     #[test]
@@ -1912,19 +2706,57 @@ mod tests {
     fn branches_format_parses_with_tab() {
         let dir = temp_repo("branches");
         run_git(Some(&dir), &["branch", "feature/x"]).unwrap();
-        let fmt = "%(refname:short)%09%(objectname)%09%(HEAD)";
+        let fmt = "%(refname)%09%(refname:short)%09%(objectname)%09%(HEAD)";
         let out = run_git(Some(&dir), &["for-each-ref", "refs/heads", &format!("--format={fmt}")]).unwrap();
-        let mut names = Vec::new();
-        let mut current = None;
-        for line in out.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            assert_eq!(f.len(), 3, "for-each-ref 必须用 %09 分隔出 3 段");
-            names.push(f[0].to_string());
-            if f[2].trim() == "*" { current = Some(f[0].to_string()); }
-        }
-        assert!(names.contains(&"main".to_string()));
-        assert!(names.contains(&"feature/x".to_string()));
-        assert_eq!(current.as_deref(), Some("main"));
+        let mut infos = Vec::new();
+        parse_branch_lines(&out, "local", &mut infos);
+        let names: Vec<&str> = infos.iter().map(|b| b.name.as_str()).collect();
+        assert!(names.contains(&"main"));
+        assert!(names.contains(&"feature/x"));
+        assert_eq!(infos.iter().find(|b| b.current).map(|b| b.name.as_str()), Some("main"));
+        assert!(infos.iter().all(|b| !b.hash.is_empty()), "尖端哈希应来自 %(objectname)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branch_lines_skip_remote_head_symbolic_ref() {
+        // origin/HEAD 的 refname:short 是 "origin"，旧逻辑用短名过滤会漏掉它，
+        // 导致远端树计数为 2 但展开只有 1 个真实分支。
+        let out = "refs/remotes/origin/HEAD\torigin\tabc123\t \nrefs/remotes/origin/master\torigin/master\tdef456\t ";
+        let mut infos = Vec::new();
+        parse_branch_lines(out, "remote", &mut infos);
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].name, "origin/master");
+        assert_eq!(infos[0].hash, "def456");
+        assert!(!infos[0].current);
+    }
+
+    #[test]
+    fn stash_save_list_apply_drop_roundtrip() {
+        let dir = temp_repo("stash_roundtrip");
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"));
+        let msg = stash_save_in(&dir, Some("临时保存")).unwrap();
+        assert!(msg.contains("临时保存"));
+        let list = stash_list_in(&dir).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].reflog, "stash@{0}");
+        assert!(list[0].message.contains("临时保存"));
+        assert!(!std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"));
+        let applied = stash_action_in(&dir, "apply", &list[0].reflog).unwrap();
+        assert!(applied.contains("保留"));
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"));
+        assert_eq!(stash_list_in(&dir).unwrap().len(), 1, "apply 应保留贮藏记录");
+        stash_action_in(&dir, "drop", "stash@{0}").unwrap();
+        assert!(stash_list_in(&dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stash_save_without_changes_reports_nothing_to_do() {
+        let dir = temp_repo("stash_clean");
+        stash_save_in(&dir, None).unwrap();
+        assert_eq!(stash_save_in(&dir, None).unwrap(), "工作区没有改动，无需贮藏");
+        assert_eq!(stash_list_in(&dir).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

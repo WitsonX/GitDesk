@@ -18,17 +18,17 @@
       </svg>
       <span class="name">GitDesk</span>
     </div>
-    <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '检查远端（Fetch，抓取）\n当前仓库未配置远端' : '检查远端（Fetch，抓取）\n获取远端最新提交，不改动本地'" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="run('fetch', '检查远端完成')">
+    <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '检查远端（Fetch，抓取）\n当前仓库未配置远端' : '检查远端（Fetch，抓取）\n获取远端最新提交，不改动本地'" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="runFetch">
       <span class="ico" :class="{ spin: checking || store.netOp === 'fetch' }">
         <svg v-if="checking || store.netOp === 'fetch'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9" /><path d="M12 3 8.4.4M12 3l-3.6 2.6" /></svg>
         <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
       </span>检查远端
     </button>
-    <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '拉取（Pull）\n当前仓库未配置远端' : store.repo && store.repo.detached ? '拉取（Pull）\n当前为分离 HEAD，将先切回对应的本地分支再拉取' : '拉取（Pull）\n从远端获取最新提交并合并到当前分支'" :class="{ primary: store.repo && store.repo.behind }" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="run('pull', '拉取完成')">
+    <button class="tbtn" :data-tip="pullTip" :class="{ primary: store.repo && store.repo.behind }" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="pullClick">
       <span class="ico" :class="{ pulling: store.netOp === 'pull' }"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></span>拉取
       <span class="count" v-if="store.repo && store.repo.behind">{{ store.repo.behind }}</span>
     </button>
-    <button class="tbtn" :data-tip="store.repo && !store.repo.has_remote ? '推送（Push）\n当前仓库未配置远端' : '推送（Push）\n把本地提交上传到远端分支'" :class="{ primary: store.repo && store.repo.ahead }" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="run('push', '推送完成')">
+    <button class="tbtn" :data-tip="pushTip" :class="{ primary: store.repo && store.repo.ahead }" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="pushClick">
       <span class="ico" :class="{ pushing: store.netOp === 'push' }"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg></span>推送
       <span class="count" v-if="store.repo && store.repo.ahead">{{ store.repo.ahead }}</span>
     </button>
@@ -43,7 +43,7 @@
     <button class="tbtn" :data-tip="'合并分支（Merge）\n即将推出'" @click="demo('合并 forthcoming')">
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="12" r="2" /><path d="M6 7v10M8 13c4 0 4-1 8-1" /></svg></span>合并
     </button>
-    <button class="tbtn" :data-tip="'贮藏工作区更改（Stash）\n即将推出'" @click="demo('贮藏 forthcoming')">
+    <button class="tbtn" :data-tip="'贮藏工作区更改（Stash）\n把未提交的改动收起；左侧「贮藏」里可恢复'" :disabled="store.busy || !store.repo" @click="stashClick">
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" /></svg></span>贮藏
     </button>
     <div class="tsep"></div>
@@ -56,6 +56,7 @@
       <div class="search" :class="{ disabled: !store.repo }">
         <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
         <input ref="searchInput" v-model="q" :disabled="!store.repo" placeholder="搜索提交 / 分支 / 文件"
+               autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
                @focus="onSearchFocus" @keydown.down.prevent="moveActive(1)" @keydown.up.prevent="moveActive(-1)"
                @keydown.enter.prevent="runActive" @keydown.esc.stop="onEsc" />
         <span v-if="q" class="search-x" @mousedown.prevent @click="clearQ">✕</span>
@@ -88,7 +89,7 @@
 
 <script>
 import { invoke } from "@tauri-apps/api/core";
-import { store, isRepoChecking, doFetch, doPull, doPush, setHistoryFilter, revealCommit, showCommits } from "../store.js";
+import { store, isRepoChecking, doFetch, doPull, doPush, getDivergenceInfo, showDivergedPrompt, showSyncPrompt, setHistoryFilter, revealCommit, showCommits, stashSave } from "../store.js";
 import { relativeDate } from "../gitutil.js";
 
 export default {
@@ -101,6 +102,19 @@ export default {
   computed: {
     checking() {
       return isRepoChecking(this.store.repo && this.store.repo.path);
+    },
+    pullTip() {
+      if (!this.store.repo) return "拉取（Pull）";
+      if (!this.store.repo.has_remote) return "拉取（Pull）\n当前仓库未配置远端";
+      const base = this.store.repo.detached
+        ? "拉取（Pull）\n当前为分离 HEAD，将先切回对应的本地分支再拉取"
+        : "拉取（Pull）\n获取远端最新提交并快进到当前分支";
+      return base + "\n若本地与远端各自有新提交，会先弹出「变基 / 合并」选择";
+    },
+    pushTip() {
+      if (!this.store.repo) return "推送（Push）";
+      if (!this.store.repo.has_remote) return "推送（Push）\n当前仓库未配置远端";
+      return "推送（Push）\n把本地提交上传到远端分支\n若远端已有新提交，会提示先同步再推送";
     },
     branchMatches() {
       const k = this.q.trim().toLowerCase();
@@ -154,15 +168,69 @@ export default {
     document.removeEventListener("mousedown", this.onDocMouseDown);
   },
   methods: {
-    async run(kind, okMsg) {
-      const fn = { fetch: doFetch, pull: doPull, push: doPush }[kind];
+    async runFetch() {
       this.store.busy = true;
-      this.store.netOp = kind;
+      this.store.netOp = "fetch";
       try {
-        const res = await fn();
+        const res = await doFetch();
         if (res && res.needsAuth) return;
-        this.toast(okMsg);
+        this.toast("检查远端完成");
       } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; this.store.netOp = null; }
+    },
+    async pullClick() {
+      if (this.store.busy || !this.store.repo || !this.store.repo.has_remote) return;
+      this.store.busy = true;
+      this.store.netOp = "pull";
+      try {
+        // 拉取前先获取远端最新状态，避免基于过期的领先/落后数量做决定
+        const fetched = await doFetch();
+        if (fetched && fetched.needsAuth) return;
+        const repo = this.store.repo;
+        const ahead = (repo && repo.ahead) || 0;
+        const behind = (repo && repo.behind) || 0;
+        if (ahead > 0 && behind > 0) {
+          const info = await getDivergenceInfo();
+          await showDivergedPrompt(info, { autoPush: false });
+          return;
+        }
+        // 分离 HEAD 即使看似同步也要走一次 pull，让后端先切回本地分支或给出明确提示
+        if (behind === 0 && !(repo && repo.detached)) {
+          this.toast(ahead > 0 ? "远端没有新提交，本地提交尚未推送" : "已与远端同步，无需拉取");
+          return;
+        }
+        const res = await doPull("ff");
+        if (res && res.needsAuth) return;
+        if (res && res.ok) { this.toast(res.message || "拉取完成"); return; }
+        if (res && res.code === "diverged") {
+          await showSyncPrompt("diverged", { autoPush: false });
+          return;
+        }
+        this.toast((res && res.message) || "拉取失败");
+      } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; this.store.netOp = null; }
+    },
+    async pushClick() {
+      if (this.store.busy || !this.store.repo || !this.store.repo.has_remote) return;
+      this.store.busy = true;
+      this.store.netOp = "push";
+      try {
+        const res = await doPush(false);
+        if (!res || res.needsAuth) return;
+        if (res.ok) { this.toast("推送完成"); return; }
+        if (res.code === "rejected") {
+          // 推送被拒：抓取远端最新状态后弹出「变基并推送 / 合并并推送」选择
+          const prep = await showSyncPrompt("rejected", { autoPush: true });
+          if (prep && prep.needsAuth) return;
+          return;
+        }
+        this.toast(res.message || "推送失败");
+      } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; this.store.netOp = null; }
+    },
+    async stashClick() {
+      if (this.store.busy) return;
+      this.store.busy = true;
+      try {
+        this.toast(await stashSave());
+      } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; }
     },
     demo(action) { this.toast(action); },
     relDate(raw) { return relativeDate(raw); },

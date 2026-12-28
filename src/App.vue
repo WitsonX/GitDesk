@@ -5,6 +5,8 @@
     <CloneDialog v-if="showClone" @close="showClone = false" />
     <SettingsDialog v-if="showSettings" @close="showSettings = false" />
     <InitRepoDialog v-if="store.pendingInit" :path="store.pendingInit" @close="store.pendingInit = null" />
+    <SyncDialog v-if="store.syncPrompt" @close="store.syncPrompt = null" />
+    <RewriteWarningDialog v-if="store.rewritePrompt" @close="store.rewritePrompt = null" />
     <RemoteLoginDialog v-if="store.authPrompt" :info="store.authPrompt" @close="closeAuthPrompt" />
 
     <div class="toast" :class="{ show: toastVisible }">{{ toastText }}</div>
@@ -12,13 +14,15 @@
 </template>
 
 <script>
-import { store, openRepo, closeAuthPrompt, scheduleBadges } from "./store.js";
+import { store, openRepo, closeAuthPrompt, scheduleBadges, refreshIfChanged } from "./store.js";
 import { rememberRepo, recentRepos } from "./recent.js";
 import MainWindow from "./screens/MainWindow.vue";
 import CloneDialog from "./screens/CloneDialog.vue";
 import SettingsDialog from "./screens/SettingsDialog.vue";
 import InitRepoDialog from "./screens/InitRepoDialog.vue";
 import RemoteLoginDialog from "./screens/RemoteLoginDialog.vue";
+import SyncDialog from "./screens/SyncDialog.vue";
+import RewriteWarningDialog from "./screens/RewriteWarningDialog.vue";
 
 function readPrefs() {
   try { return JSON.parse(localStorage.getItem("gitdesk.prefs")) || {}; } catch { return {}; }
@@ -26,9 +30,9 @@ function readPrefs() {
 
 export default {
   name: "App",
-  components: { MainWindow, CloneDialog, SettingsDialog, InitRepoDialog, RemoteLoginDialog },
+  components: { MainWindow, CloneDialog, SettingsDialog, InitRepoDialog, RemoteLoginDialog, SyncDialog, RewriteWarningDialog },
   data() {
-    return { store, showClone: false, showSettings: false, toastText: "", toastVisible: false, toastTimer: null };
+    return { store, showClone: false, showSettings: false, toastText: "", toastVisible: false, toastTimer: null, refreshTimer: null };
   },
   provide() {
     return { toast: this.toast };
@@ -45,9 +49,22 @@ export default {
     if (/Mac/i.test(navigator.userAgent)) document.body.classList.add("mac");
     this.autoOpen();
     scheduleBadges();
+    window.addEventListener("focus", this.onWindowFocus);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+  },
+  beforeUnmount() {
+    window.removeEventListener("focus", this.onWindowFocus);
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    clearTimeout(this.refreshTimer);
   },
   methods: {
     closeAuthPrompt,
+    onWindowFocus() { this.scheduleExternalCheck(); },
+    onVisibilityChange() { if (!document.hidden) this.scheduleExternalCheck(); },
+    scheduleExternalCheck() {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = setTimeout(() => { refreshIfChanged(); }, 180);
+    },
     async autoOpen() {
       if (readPrefs().restore === false) return;
       const candidates = [];
