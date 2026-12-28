@@ -301,6 +301,8 @@ pub fn run() {
             git::branches,
             git::tags,
             git::stashes,
+            git::stash_files,
+            git::stash_diff,
             git::stash_save,
             git::stash_apply,
             git::stash_pop,

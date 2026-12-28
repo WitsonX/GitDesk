@@ -24,6 +24,7 @@
           <div class="splitter h" :class="{ active: drag && drag.kind === 'history' }" @pointerdown.prevent="startDrag($event, 'history')"></div>
           <div class="bottom" ref="bottom" :style="{ '--changes-w': layout.changes + 'px' }">
             <CommitChanges v-if="store.selectedCommit" />
+            <StashChanges v-else-if="store.selectedStash" />
             <ChangesPanel v-else />
             <div class="splitter v" :class="{ active: drag && drag.kind === 'changes' }" @pointerdown.prevent="startDrag($event, 'changes')"></div>
             <DiffPane />
@@ -52,6 +53,7 @@ import AppSidebar from "../components/AppSidebar.vue";
 import CommitHistory from "../components/CommitHistory.vue";
 import ChangesPanel from "../components/ChangesPanel.vue";
 import CommitChanges from "../components/CommitChanges.vue";
+import StashChanges from "../components/StashChanges.vue";
 import DiffPane from "../components/DiffPane.vue";
 import StatusBar from "../components/StatusBar.vue";
 
@@ -77,7 +79,7 @@ function readLayout() {
 
 export default {
   name: "MainWindow",
-  components: { AppToolbar, AppSidebar, CommitHistory, ChangesPanel, CommitChanges, DiffPane, StatusBar },
+  components: { AppToolbar, AppSidebar, CommitHistory, ChangesPanel, CommitChanges, StashChanges, DiffPane, StatusBar },
   emits: ["open-clone", "open-settings"],
   inject: ["toast"],
   data() {

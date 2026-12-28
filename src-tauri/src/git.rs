@@ -427,7 +427,7 @@ fn summarize(repo: &Path) -> Result<RepoSummary, String> {
     let head_hash = run_git(Some(top_path), &["rev-parse", "HEAD"]).unwrap_or_default();
     let refs_now = run_git(
         Some(top_path),
-        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags"],
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash"],
     )
     .unwrap_or_default();
     let rev = repo_rev_digest(&[
@@ -1471,11 +1471,15 @@ pub fn tags(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
     Ok(out.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct StashInfo {
     /// stash@{0} 这类引用，供 apply / pop / drop 定位
     pub reflog: String,
     pub message: String,
+    /// 贮藏提交的短哈希，用于详情展示
+    pub hash: String,
+    /// 创建时间（Unix 秒），供前端显示相对时间
+    pub time: i64,
 }
 
 fn stash_err(stderr: &str) -> String {
@@ -1488,37 +1492,91 @@ fn stash_err(stderr: &str) -> String {
 }
 
 fn stash_list_in(repo: &Path) -> Result<Vec<StashInfo>, String> {
-    let out = run_git(Some(repo), &["stash", "list", "--pretty=format:%gd%x1f%gs"])?;
+    let out = run_git(Some(repo), &["stash", "list", "--pretty=format:%gd%x1f%gs%x1f%h%x1f%ct"])?;
     Ok(out.lines().filter_map(|line| {
         let mut it = line.split('\x1f');
         let reflog = it.next().unwrap_or("").trim().to_string();
         let message = it.next().unwrap_or("").trim().to_string();
-        if reflog.is_empty() { None } else { Some(StashInfo { reflog, message }) }
+        let hash = it.next().unwrap_or("").trim().to_string();
+        let time = it.next().unwrap_or("").trim().parse::<i64>().unwrap_or(0);
+        if reflog.is_empty() { None } else { Some(StashInfo { reflog, message, hash, time }) }
     }).collect())
 }
 
-fn stash_save_in(repo: &Path, message: Option<&str>) -> Result<String, String> {
+fn stash_save_in(
+    repo: &Path,
+    message: Option<&str>,
+    keep_index: bool,
+    include_untracked: bool,
+) -> Result<String, String> {
     let msg = message.map(str::trim).filter(|m| !m.is_empty());
     let mut args: Vec<&str> = vec!["stash", "push"];
+    // SourceTree 的「Keep staged changes」「Include untracked files」对应这两个选项
+    if keep_index { args.push("--keep-index"); }
+    if include_untracked { args.push("--include-untracked"); }
     if let Some(m) = msg { args.push("-m"); args.push(m); }
     let out = run_git(Some(repo), &args).map_err(|e| stash_err(&e))?;
     if out.contains("No local changes to save") {
         return Ok("工作区没有改动，无需贮藏".to_string());
     }
+    let mut suffix = Vec::new();
+    if keep_index { suffix.push("保留暂存"); }
+    if include_untracked { suffix.push("含未跟踪文件"); }
+    let opts = if suffix.is_empty() { String::new() } else { format!("（{}）", suffix.join(" · ")) };
     Ok(match msg {
-        Some(m) => format!("已贮藏工作区更改：{m}"),
-        None => "已贮藏工作区更改".to_string(),
+        Some(m) => format!("已贮藏工作区更改：{m}{opts}"),
+        None => format!("已贮藏工作区更改{opts}"),
     })
 }
 
-fn stash_action_in(repo: &Path, action: &str, reflog: &str) -> Result<String, String> {
+/// 解析 `git diff --name-status` / `git diff-tree --name-status` 的输出为文件列表
+fn parse_name_status(out: &str, entries: &mut Vec<FileEntry>) {
+    for line in out.lines() {
+        if line.trim().is_empty() { continue; }
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 2 { continue; }
+        let x = f[0].chars().next().unwrap_or('M');
+        let path = f[f.len() - 1].trim_matches('"').to_string();
+        if entries.iter().any(|e| e.path == path) { continue; }
+        entries.push(FileEntry { path, x, y: ' ' });
+    }
+}
+
+/// 选中某个贮藏后在文件状态区展示的文件列表。
+/// 已跟踪改动在 `<reflog>^1..<reflog>`，未跟踪文件在第三父提交 `<reflog>^3`。
+fn stash_files_in(repo: &Path, reflog: &str) -> Result<Vec<FileEntry>, String> {
+    let base = format!("{reflog}^1");
+    let tracked = run_git(Some(repo), &["diff", "--name-status", "--no-color", &base, reflog])?;
+    let mut entries = Vec::new();
+    parse_name_status(&tracked, &mut entries);
+    let third = format!("{reflog}^3");
+    if let Ok(out) = run_git(Some(repo), &["diff-tree", "--no-commit-id", "--name-status", "-r", "--root", &third]) {
+        parse_name_status(&out, &mut entries);
+    }
+    Ok(entries)
+}
+
+/// 选中贮藏中某个文件时的差异；未跟踪文件从第三父提交取补丁
+fn stash_diff_in(repo: &Path, reflog: &str, path: &str) -> Result<String, String> {
+    let base = format!("{reflog}^1");
+    let out = run_git(Some(repo), &["diff", "--no-color", &base, reflog, "--", path])?;
+    if !out.trim().is_empty() { return Ok(out); }
+    let third = format!("{reflog}^3");
+    Ok(run_git(Some(repo), &["show", "--format=", "--no-color", &third, "--", path]).unwrap_or_default())
+}
+
+fn stash_action_in(repo: &Path, action: &str, reflog: &str, reindex: bool) -> Result<String, String> {
     let verb = match action {
         "apply" => "apply",
         "pop" => "pop",
         "drop" => "drop",
         _ => return Err("未知的贮藏操作".to_string()),
     };
-    run_git(Some(repo), &["stash", verb, reflog]).map_err(|e| stash_err(&e))?;
+    let mut args = vec!["stash", verb];
+    // 对应 SourceTree 应用贮藏时的「Reinstate index」
+    if reindex && action != "drop" { args.push("--index"); }
+    args.push(reflog);
+    run_git(Some(repo), &args).map_err(|e| stash_err(&e))?;
     Ok(match action {
         "apply" => format!("已应用贮藏 {reflog}（记录仍保留）"),
         "pop" => format!("已应用并删除贮藏 {reflog}"),
@@ -1532,23 +1590,43 @@ pub fn stashes(state: tauri::State<AppState>) -> Result<Vec<StashInfo>, String> 
 }
 
 #[tauri::command]
-pub fn stash_save(state: tauri::State<AppState>, message: Option<String>) -> Result<String, String> {
-    stash_save_in(&repo_path(&state)?, message.as_deref())
+pub fn stash_files(state: tauri::State<AppState>, reflog: String) -> Result<Vec<FileEntry>, String> {
+    stash_files_in(&repo_path(&state)?, &reflog)
 }
 
 #[tauri::command]
-pub fn stash_apply(state: tauri::State<AppState>, reflog: String) -> Result<String, String> {
-    stash_action_in(&repo_path(&state)?, "apply", &reflog)
+pub fn stash_diff(state: tauri::State<AppState>, reflog: String, path: String) -> Result<String, String> {
+    stash_diff_in(&repo_path(&state)?, &reflog, &path)
 }
 
 #[tauri::command]
-pub fn stash_pop(state: tauri::State<AppState>, reflog: String) -> Result<String, String> {
-    stash_action_in(&repo_path(&state)?, "pop", &reflog)
+pub fn stash_save(
+    state: tauri::State<AppState>,
+    message: Option<String>,
+    keep_index: Option<bool>,
+    include_untracked: Option<bool>,
+) -> Result<String, String> {
+    stash_save_in(
+        &repo_path(&state)?,
+        message.as_deref(),
+        keep_index.unwrap_or(false),
+        include_untracked.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn stash_apply(state: tauri::State<AppState>, reflog: String, reindex: Option<bool>) -> Result<String, String> {
+    stash_action_in(&repo_path(&state)?, "apply", &reflog, reindex.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn stash_pop(state: tauri::State<AppState>, reflog: String, reindex: Option<bool>) -> Result<String, String> {
+    stash_action_in(&repo_path(&state)?, "pop", &reflog, reindex.unwrap_or(false))
 }
 
 #[tauri::command]
 pub fn stash_drop(state: tauri::State<AppState>, reflog: String) -> Result<String, String> {
-    stash_action_in(&repo_path(&state)?, "drop", &reflog)
+    stash_action_in(&repo_path(&state)?, "drop", &reflog, false)
 }
 
 #[tauri::command]
@@ -2735,18 +2813,18 @@ mod tests {
     fn stash_save_list_apply_drop_roundtrip() {
         let dir = temp_repo("stash_roundtrip");
         assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"));
-        let msg = stash_save_in(&dir, Some("临时保存")).unwrap();
+        let msg = stash_save_in(&dir, Some("临时保存"), false, false).unwrap();
         assert!(msg.contains("临时保存"));
         let list = stash_list_in(&dir).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].reflog, "stash@{0}");
         assert!(list[0].message.contains("临时保存"));
         assert!(!std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"));
-        let applied = stash_action_in(&dir, "apply", &list[0].reflog).unwrap();
+        let applied = stash_action_in(&dir, "apply", &list[0].reflog, false).unwrap();
         assert!(applied.contains("保留"));
         assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"));
         assert_eq!(stash_list_in(&dir).unwrap().len(), 1, "apply 应保留贮藏记录");
-        stash_action_in(&dir, "drop", "stash@{0}").unwrap();
+        stash_action_in(&dir, "drop", "stash@{0}", false).unwrap();
         assert!(stash_list_in(&dir).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2754,9 +2832,53 @@ mod tests {
     #[test]
     fn stash_save_without_changes_reports_nothing_to_do() {
         let dir = temp_repo("stash_clean");
-        stash_save_in(&dir, None).unwrap();
-        assert_eq!(stash_save_in(&dir, None).unwrap(), "工作区没有改动，无需贮藏");
+        stash_save_in(&dir, None, false, false).unwrap();
+        assert_eq!(stash_save_in(&dir, None, false, false).unwrap(), "工作区没有改动，无需贮藏");
         assert_eq!(stash_list_in(&dir).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stash_save_keep_index_leaves_staged_changes() {
+        let dir = temp_repo("stash_keep_index");
+        // temp_repo 里 a.txt 是未暂存改动、b.txt 是已暂存新增
+        let msg = stash_save_in(&dir, Some("只收起未暂存"), true, false).unwrap();
+        assert!(msg.contains("保留暂存"));
+        assert!(!std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("world"), "未暂存改动应收起");
+        let status = run_git(Some(&dir), &["status", "--porcelain"]).unwrap();
+        assert!(status.contains("A  b.txt"), "暂存区改动应保留，实际：{status}");
+        let list = stash_list_in(&dir).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].hash.is_empty(), "应带短哈希");
+        assert!(list[0].time > 0, "应带创建时间");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stash_files_and_diff_cover_tracked_and_untracked() {
+        let dir = temp_repo("stash_files");
+        std::fs::write(dir.join("new-untracked.txt"), "brand new\n").unwrap();
+        stash_save_in(&dir, Some("含未跟踪"), false, true).unwrap();
+        assert!(!dir.join("new-untracked.txt").exists(), "未跟踪文件应收起");
+        let files = stash_files_in(&dir, "stash@{0}").unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"a.txt"), "应含已跟踪改动：{paths:?}");
+        assert!(paths.contains(&"b.txt"), "应含已暂存改动：{paths:?}");
+        assert!(paths.contains(&"new-untracked.txt"), "应含未跟踪文件：{paths:?}");
+        let diff = stash_diff_in(&dir, "stash@{0}", "a.txt").unwrap();
+        assert!(diff.contains("+world"), "已跟踪文件应返回差异：{diff}");
+        let new_diff = stash_diff_in(&dir, "stash@{0}", "new-untracked.txt").unwrap();
+        assert!(new_diff.contains("+brand new"), "未跟踪文件应返回新增内容：{new_diff}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stash_apply_reindex_restores_index() {
+        let dir = temp_repo("stash_reindex");
+        stash_save_in(&dir, None, false, false).unwrap();
+        stash_action_in(&dir, "apply", "stash@{0}", true).unwrap();
+        let status = run_git(Some(&dir), &["status", "--porcelain"]).unwrap();
+        assert!(status.contains("A  b.txt"), "--index 应恢复暂存状态，实际：{status}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

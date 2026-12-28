@@ -37,9 +37,9 @@
           </div>
         </div>
       </div>
-      <div class="empty" v-else>{{ commitMode ? "该文件在此提交中无差异" : "无差异（可能是新增文件或已暂存）" }}</div>
+      <div class="empty" v-else>{{ stashMode ? "该文件在此贮藏中无法生成差异" : commitMode ? "该文件在此提交中无差异" : "无差异（可能是新增文件或已暂存）" }}</div>
     </template>
-    <div class="empty" v-else>{{ commitMode ? "选择左侧文件查看该提交的差异" : "选择一个文件查看差异" }}</div>
+    <div class="empty" v-else>{{ stashMode ? "选择左侧文件查看该贮藏的差异" : commitMode ? "选择左侧文件查看该提交的差异" : "选择一个文件查看差异" }}</div>
     <div v-if="menu" class="ctx-menu diff-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop>
       <div v-for="(it, i) in menuItems" :key="i" class="ctx-item" :class="{ danger: it.danger, disabled: it.disabled }" @click="runMenuItem(it)">{{ it.label }}</div>
     </div>
@@ -66,12 +66,14 @@ export default {
   },
   computed: {
     commitMode() { return !!this.store.selectedCommit; },
-    curPath() { return this.commitMode ? this.store.commitPath : this.store.selectedPath; },
-    curDiff() { return this.commitMode ? this.store.commitDiff : this.store.diff; },
+    stashMode() { return !this.commitMode && !!this.store.selectedStash; },
+    curPath() { return this.commitMode ? this.store.commitPath : this.stashMode ? this.store.stashPath : this.store.selectedPath; },
+    curDiff() { return this.commitMode ? this.store.commitDiff : this.stashMode ? this.store.stashDiff : this.store.diff; },
     lines() { return parseDiff(this.curDiff); },
     stats() { return diffStats(this.curDiff); },
-    canActOnDiff() { return this.commitMode ? !!this.store.commitPath : !!this.store.selectedPath; },
+    canActOnDiff() { return this.stashMode ? false : this.commitMode ? !!this.store.commitPath : !!this.store.selectedPath; },
     menuItems() {
+      if (this.stashMode) return [];
       if (this.commitMode) {
         return this.store.commitPath && this.lines.length
           ? [{ label: "回滚文件…", danger: true, act: () => this.askCommitRollbackFile() }]
@@ -95,6 +97,8 @@ export default {
     "store.selectedCommit"() { this.resetState(); },
     "store.selectedStaged"() { this.resetState(); },
     "store.commitPath"() { this.resetState(); },
+    "store.selectedStash"() { this.resetState(); },
+    "store.stashPath"() { this.resetState(); },
   },
   mounted() {
     window.addEventListener("mousedown", this.onDocDown);

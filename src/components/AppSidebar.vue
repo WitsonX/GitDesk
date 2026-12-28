@@ -132,10 +132,10 @@
 
       <div class="tgroup" @click="open.stashes = !open.stashes">{{ open.stashes ? "▾" : "▸" }} 贮藏</div>
       <template v-if="open.stashes">
-        <div class="titem" v-for="s in store.stashes" :key="s.reflog"
-             :title="s.reflog + '\n' + s.message + '\n右键：应用 / 删除'"
-             @click="demo('贮藏 ' + s.reflog + '，右键可应用或删除')" @contextmenu.prevent.stop="openStashMenu($event, s)">
-          <span class="glyph">🗃</span><span class="tlabel">{{ s.message }}</span>
+        <div class="titem stash-row" v-for="s in store.stashes" :key="s.reflog"
+             :class="{ sel: store.selectedStash === s.reflog }" :title="stashTip(s)"
+             @click="stashSelect(s)" @dblclick="applyStash(s)" @contextmenu.prevent.stop="openStashMenu($event, s)">
+          <span class="glyph">🗃</span><span class="st-ref">{{ s.reflog }}</span><span class="tlabel">{{ stashLabel(s.message) }}</span>
         </div>
         <div class="titem" v-if="!store.stashes.length" style="color:var(--text-3)">（无贮藏）</div>
       </template>
@@ -177,8 +177,9 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, stashAction } from "../store.js";
+import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction } from "../store.js";
 import { pickFolder } from "../dialog.js";
+import { relativeDate } from "../gitutil.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 const PALETTE = ["#dc2626", "#d97706", "#ca8a04", "#059669", "#0891b2", "#2563eb", "#7c3aed", "#db2777"];
@@ -1001,11 +1002,31 @@ export default {
       const base = 10 + row.depth * 12;
       return row.kind === "node" ? base : base + 13;
     },
+    // 单击选中（底部显示该贮藏的文件与差异），双击或右键「应用贮藏…」打开应用对话框
+    async stashSelect(s) {
+      try { await selectStashEntry(s.reflog); }
+      catch (e) { this.toast(typeof e === "string" ? e : (e && e.message) || String(e)); }
+    },
+    stashLabel(message) {
+      if (!message) return "（无描述）";
+      return message.replace(/^WIP on /, "").replace(/^On /, "").replace(/^[^:]+: /, "");
+    },
+    stashTip(s) {
+      const when = s.time ? relativeDate(s.time) : "";
+      return `${s.reflog}${s.hash ? " · " + s.hash : ""}${when ? " · " + when : ""}\n${s.message}\n单击：查看贮藏内容　双击：应用　右键：更多`;
+    },
+    async applyStash(s) {
+      this.menu = null;
+      // 先确保底部加载的是这条贮藏的文件，弹窗里的「包含 N 个文件」才准确
+      try { await selectStashEntry(s.reflog); }
+      catch (e) { this.toast(typeof e === "string" ? e : (e && e.message) || String(e)); }
+      this.store.stashApplyPrompt = { ...s };
+    },
     // 贮藏条目：右键菜单提供应用 / 应用并删除 / 删除
     openStashMenu(e, s) {
       this.tip = null;
       const items = [
-        { label: "应用贮藏（保留记录）", act: () => this.stashAct("apply", s) },
+        { label: "应用贮藏…", act: () => this.applyStash(s) },
         { label: "应用并删除记录", act: () => this.stashAct("pop", s) },
         { sep: true },
         { label: "删除贮藏", danger: true, act: () => this.confirmStashDrop(s) },

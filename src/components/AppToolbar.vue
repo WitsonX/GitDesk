@@ -43,7 +43,7 @@
     <button class="tbtn" :data-tip="'合并分支（Merge）\n即将推出'" @click="demo('合并 forthcoming')">
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="12" r="2" /><path d="M6 7v10M8 13c4 0 4-1 8-1" /></svg></span>合并
     </button>
-    <button class="tbtn" :data-tip="'贮藏工作区更改（Stash）\n把未提交的改动收起；左侧「贮藏」里可恢复'" :disabled="store.busy || !store.repo" @click="stashClick">
+    <button class="tbtn" :data-tip="'贮藏工作区更改（Stash）\n填写描述与选项后收起改动；左侧「贮藏」里可查看或恢复'" :disabled="store.busy || !store.repo" @click="stashClick">
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" /></svg></span>贮藏
     </button>
     <div class="tsep"></div>
@@ -89,7 +89,7 @@
 
 <script>
 import { invoke } from "@tauri-apps/api/core";
-import { store, isRepoChecking, doFetch, doPull, doPush, getDivergenceInfo, showDivergedPrompt, showSyncPrompt, setHistoryFilter, revealCommit, showCommits, stashSave } from "../store.js";
+import { store, isRepoChecking, doFetch, doPull, doPush, getDivergenceInfo, showDivergedPrompt, showSyncPrompt, setHistoryFilter, revealCommit, showCommits } from "../store.js";
 import { relativeDate } from "../gitutil.js";
 
 export default {
@@ -225,12 +225,9 @@ export default {
         this.toast(res.message || "推送失败");
       } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; this.store.netOp = null; }
     },
-    async stashClick() {
-      if (this.store.busy) return;
-      this.store.busy = true;
-      try {
-        this.toast(await stashSave());
-      } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; }
+    stashClick() {
+      if (this.store.busy || !this.store.repo) return;
+      this.store.stashPrompt = true;
     },
     demo(action) { this.toast(action); },
     relDate(raw) { return relativeDate(raw); },

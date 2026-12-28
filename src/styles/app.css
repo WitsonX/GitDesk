@@ -556,3 +556,27 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .rewrite-tip { padding: 10px 12px; border: 1px solid var(--accent-border); background: var(--accent-soft); border-radius: 8px; }
 .rewrite-tip-t { font-size: 12px; font-weight: 600; color: #1d4ed8; margin-bottom: 2px; }
 .rewrite-tip-d { font-size: 11.5px; color: var(--text-2); line-height: 1.6; }
+
+/* 贮藏：侧栏条目、弹窗与文件列表 */
+.titem.stash-row { gap: 6px; padding-left: 12px; }
+.titem.stash-row.sel { color: var(--text); font-weight: 600; }
+.titem.stash-row.sel .glyph { color: var(--text); }
+.titem.stash-row .st-ref { flex: none; margin-top: 2px; font-family: var(--mono); font-size: 10.5px; color: var(--text-3); }
+.titem.stash-row.sel .st-ref { color: var(--accent); }
+.titem.stash-row .tlabel { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.stash-modal { width: 470px; }
+.stash-modal:focus { outline: none; }
+.field-hint { font-size: 11px; color: var(--text-3); margin-top: 5px; line-height: 1.5; }
+.field-hint code { font-family: var(--mono); font-size: 10.5px; background: var(--bg); border-radius: 4px; padding: 1px 5px; }
+.stash-opt { margin-bottom: 6px; }
+.stash-opt input { margin-top: 2px; }
+.stash-card { border: 1px solid var(--border); background: #fafbfc; border-radius: 8px; padding: 9px 11px; margin-bottom: 12px; }
+.stash-card-top { display: flex; align-items: baseline; gap: 8px; }
+.stash-card-top .st-ref { color: var(--accent); font-size: 11.5px; }
+.st-hash { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); }
+.st-time { margin-left: auto; font-size: 10.5px; color: var(--text-3); }
+.st-msg { margin-top: 4px; font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-files { margin-top: 3px; font-size: 11px; color: var(--text-3); }
+.ci-hash.no-hover { cursor: default; }
+.ci-hash.no-hover:hover { background: var(--panel); color: var(--accent); border-color: var(--accent-border); }
+.stash-apply { margin-left: auto; flex: none; padding: 3px 10px; font-size: 11.5px; border-radius: 6px; }

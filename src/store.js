@@ -54,6 +54,10 @@ export const store = reactive({
   branches: [],
   tags: [],
   stashes: [],
+  selectedStash: null,
+  stashFiles: [],
+  stashPath: null,
+  stashDiff: "",
   selectedPath: null,
   selectedStaged: false,
   diff: "",
@@ -70,6 +74,8 @@ export const store = reactive({
   authPrompt: null,
   syncPrompt: null,
   rewritePrompt: null,
+  stashPrompt: null,
+  stashApplyPrompt: null,
   badges: {},
   display: readDisplay(),
   historyFilter: readHistoryFilter(),
@@ -232,6 +238,7 @@ export async function openRepo(path) {
     store.selectedPath = null;
     store.diff = "";
     clearCommit();
+    clearStash();
     await refreshAll();
     ok = true;
     return true;
@@ -402,6 +409,20 @@ export async function refreshAll() {
     store.commitsLoading = false;
     store.tags = tags;
     store.stashes = stashes;
+    // 外部工具改动后仍保持当前选中的贮藏；记录已消失（被 pop/drop）时回到工作区状态
+    if (store.selectedStash) {
+      if (!stashes.some((s) => s.reflog === store.selectedStash)) clearStash();
+      else {
+        try {
+          store.stashFiles = await invoke("stash_files", { reflog: store.selectedStash });
+          if (store.stashPath && !store.stashFiles.some((f) => f.path === store.stashPath)) {
+            store.stashPath = null;
+            store.stashDiff = "";
+          }
+          if (store.stashPath) await selectStashFile(store.stashPath);
+        } catch { /* 单次刷新失败不影响其余状态 */ }
+      }
+    }
     await refreshSummary();
   } catch (e) { fail(e); }
 }
@@ -412,7 +433,7 @@ let externalCheckRunning = false;
 // 指纹不变就什么都不做，避免重载已加载的历史分页；变化时才整体刷新。
 export async function refreshIfChanged() {
   if (!store.repo || store.busy || store.netOp || externalCheckRunning) return;
-  if (store.syncPrompt || store.rewritePrompt || store.authPrompt || store.pendingInit) return;
+  if (store.syncPrompt || store.rewritePrompt || store.authPrompt || store.pendingInit || store.stashPrompt || store.stashApplyPrompt) return;
   externalCheckRunning = true;
   try {
     const sum = await invoke("current_repo");
@@ -425,6 +446,7 @@ export async function refreshIfChanged() {
 }
 
 export async function selectFile(path, staged) {
+  clearStash();
   store.selectedPath = path;
   store.selectedStaged = staged;
   try {
@@ -439,6 +461,13 @@ export function clearCommit() {
   store.commitPath = null;
 }
 
+export function clearStash() {
+  store.selectedStash = null;
+  store.stashFiles = [];
+  store.stashPath = null;
+  store.stashDiff = "";
+}
+
 function clearCurrentRepo() {
   store.repo = null;
   store.entries = [];
@@ -446,6 +475,7 @@ function clearCurrentRepo() {
   store.branches = [];
   store.tags = [];
   store.stashes = [];
+  clearStash();
   store.selectedPath = null;
   store.selectedStaged = false;
   store.diff = "";
@@ -463,6 +493,7 @@ export function selectedCommitInfo() {
 
 export async function selectCommit(hash) {
   if (store.selectedCommit === hash) return;
+  clearStash();
   store.selectedCommit = hash;
   store.commitPath = null;
   store.commitDiff = "";
@@ -477,6 +508,27 @@ export async function selectCommitFile(path) {
   try {
     store.commitDiff = await invoke("commit_diff", { hash: store.selectedCommit, path });
   } catch (e) { fail(e); store.commitDiff = ""; }
+}
+
+// 选中左侧「贮藏」条目：底部改为显示该贮藏的文件改动与差异（类似选中提交）
+export async function selectStash(reflog) {
+  if (!reflog || store.selectedStash === reflog) return;
+  clearCommit();
+  store.selectedStash = reflog;
+  store.stashPath = null;
+  store.stashDiff = "";
+  try {
+    store.stashFiles = await invoke("stash_files", { reflog });
+    if (store.stashFiles.length) await selectStashFile(store.stashFiles[0].path);
+  } catch (e) { fail(e); store.stashFiles = []; }
+}
+
+export async function selectStashFile(path) {
+  if (!store.selectedStash) return;
+  store.stashPath = path;
+  try {
+    store.stashDiff = await invoke("stash_diff", { reflog: store.selectedStash, path });
+  } catch (e) { fail(e); store.stashDiff = ""; }
 }
 
 export async function showFileAtCommit(hash, path) {
@@ -632,16 +684,23 @@ export async function checkoutBranch(name) {
   await refreshAll();
 }
 
-export async function stashSave(message = "") {
-  const text = await invoke("stash_save", { message: message || null });
+export async function stashSave({ message = "", keepIndex = false, includeUntracked = false } = {}) {
+  const text = await invoke("stash_save", {
+    message: message.trim() || null,
+    keepIndex: !!keepIndex,
+    includeUntracked: !!includeUntracked,
+  });
   await refreshAll();
   return text;
 }
 
-export async function stashAction(action, reflog) {
+export async function stashAction(action, reflog, reindex = false) {
   const cmd = { apply: "stash_apply", pop: "stash_pop", drop: "stash_drop" }[action];
   if (!cmd) throw "未知的贮藏操作";
-  const text = await invoke(cmd, { reflog });
+  const args = cmd === "stash_drop" ? { reflog } : { reflog, reindex: !!reindex };
+  const text = await invoke(cmd, args);
+  // pop/drop 会让后续 reflog 索引前移，选中态不再可靠，直接回到工作区状态
+  if (store.selectedStash) clearStash();
   await refreshAll();
   return text;
 }
