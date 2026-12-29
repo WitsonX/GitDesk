@@ -2,11 +2,15 @@ import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { splitStatus } from "./gitutil.js";
-import { recentRepos, removeRecent } from "./recent.js";
+import { recentRepos, rememberRepo, removeRecent } from "./recent.js";
 import { loadGroups, saveGroups, newId } from "./repogroups.js";
 import { loadFolders, saveFolders } from "./repofolders.js";
+import { loadExcludeText, saveExcludeText } from "./excludeRules.js";
 
 const groupState = loadGroups();
+
+/** Windows 使用无边框窗口，工具栏即自定义标题栏（见 tauri.windows.conf.json） */
+export const IS_WINDOWS = typeof navigator !== "undefined" && /Windows|Win32|Win64/i.test(navigator.userAgent);
 
 const DISPLAY_DEFAULTS = { icon: true, branch: true, changes: true, ahead: true, behind: true, repoEditor: false, folderEditor: false };
 function readDisplay() {
@@ -81,7 +85,14 @@ export const store = reactive({
   badges: {},
   display: readDisplay(),
   historyFilter: readHistoryFilter(),
+  excludeRulesText: loadExcludeText(),
+  excludePrompt: false,
 });
+
+export function setExcludeRulesText(text) {
+  store.excludeRulesText = String(text || "");
+  saveExcludeText(store.excludeRulesText);
+}
 
 function saveHistoryFilter() {
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(store.historyFilter)); } catch { /* ignore */ }
@@ -244,23 +255,69 @@ function fail(e) {
   store.error = typeof e === "string" ? e : (e && e.message) || String(e);
 }
 
+let openGen = 0;
+const repoCache = new Map();
+const REPO_CACHE_LIMIT = 12;
+
+function cacheRepo(path, data) {
+  const key = normPath(path);
+  repoCache.delete(key);
+  repoCache.set(key, data);
+  while (repoCache.size > REPO_CACHE_LIMIT) repoCache.delete(repoCache.keys().next().value);
+}
+
+function applyCachedRepo(path) {
+  const cached = repoCache.get(normPath(path));
+  if (!cached) return;
+  store.entries = cached.entries;
+  store.commits = cached.commits;
+  store.commitsHasMore = cached.commitsHasMore;
+  store.commitsCurLine = cached.commitsCurLine;
+  store.branches = cached.branches;
+  store.tags = cached.tags;
+  store.stashes = cached.stashes;
+}
+
 export async function openRepo(path) {
+  const gen = ++openGen;
   let ok = false;
   try {
     store.busy = true;
-    store.repo = await invoke("open_repo", { path });
+    const opened = await invoke("open_repo", { path });
+    // 快速连点不同仓库时，只接受最后一次切换，避免旧请求覆盖新仓库。
+    if (gen !== openGen) return false;
+    const summary = opened.repo;
+    store.repo = summary;
+    rememberRepo(summary);
+    store.repos = recentRepos();
+    scheduleBadges();
     localStorage.setItem("gitdesk.lastRepo", store.repo.path);
     store.selectedPath = null;
+    store.selectedStaged = false;
     store.diff = "";
+    store.entries = [];
+    store.commits = [];
+    store.commitsHasMore = false;
+    store.commitsCurLine = false;
+    store.commitsLoading = false;
+    store.branches = [];
+    store.tags = [];
+    store.stashes = [];
     clearCommit();
     clearStash();
-    await refreshAll();
+    // 最近打开过的仓库先展示会话内缓存，再把最新状态静默刷新到界面。
+    applyCachedRepo(summary.path);
+    // open_repo 已同时返回摘要和状态，避免再执行一次耗时的 git status。
+    await refreshAll({ refreshRepo: false, initialEntries: opened.entries });
+    if (gen !== openGen) return false;
     ok = true;
     return true;
-  } catch (e) { fail(e); return false; } finally {
-    store.busy = false;
-    if (ok && store.repo) scheduleAutoFetch(store.repo.path);
-    else if (!ok) clearTimeout(autoFetchTimer);
+  } catch (e) { if (gen === openGen) fail(e); return false; } finally {
+    if (gen === openGen) {
+      store.busy = false;
+      if (ok && store.repo) scheduleAutoFetch(store.repo.path);
+      else if (!ok) clearTimeout(autoFetchTimer);
+    }
   }
 }
 
@@ -397,26 +454,66 @@ export async function openRemoteServer(path) {
   } catch (e) { fail(e); }
 }
 
-export async function refreshSummary() {
-  try { store.repo = await invoke("current_repo"); } catch (e) { fail(e); }
+export async function refreshSummary(expectedPath = null) {
+  try {
+    const summary = await invoke("current_repo");
+    if (expectedPath && !sameRepoPath(store.repo && store.repo.path, expectedPath)) return;
+    if (summary) {
+      rememberRepo(summary);
+      store.repos = recentRepos();
+    }
+    store.repo = summary;
+  } catch (e) { fail(e); }
   scheduleBadges();
 }
 
 export async function refreshStatus() {
-  try { store.entries = await invoke("repo_status"); } catch (e) { fail(e); }
+  try {
+    const entries = await invoke("repo_status");
+    store.entries = entries;
+    if (store.repo) {
+      const cached = repoCache.get(normPath(store.repo.path));
+      if (cached) cached.entries = entries;
+    }
+  } catch (e) { fail(e); }
 }
 
-export async function refreshAll() {
+let refreshGen = 0;
+
+export async function refreshAll({ refreshRepo = true, initialEntries = null } = {}) {
   if (!store.repo) return;
+  const gen = ++refreshGen;
+  const repoPath = store.repo.path;
+  const isCurrent = () => gen === refreshGen && sameRepoPath(store.repo && store.repo.path, repoPath);
   try {
-    store.branches = await invoke("branches");
     logGen++;
-    const [entries, page, tags, stashes] = await Promise.all([
-      invoke("repo_status"),
-      fetchLogPage(0),
-      invoke("tags"),
-      invoke("stashes"),
+    // 这些读取互不依赖，后端均在阻塞线程池中执行；Windows/内网盘上可真正并行。
+    const track = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+    const branchesTask = track(invoke("branches"));
+    const entriesTask = initialEntries ? Promise.resolve({ value: initialEntries }) : track(invoke("repo_status"));
+    const tagsTask = track(invoke("tags"));
+    const stashesTask = track(invoke("stashes"));
+    const branchesResult = await branchesTask;
+    if (branchesResult.error) throw branchesResult.error;
+    if (!isCurrent()) return;
+    store.branches = branchesResult.value;
+    // 分支列表就绪后再校验历史筛选范围，避免沿用上一个仓库的分支状态；
+    // 状态、标签和贮藏继续在后台并行读取，不阻塞历史开始加载。
+    const pageTask = track(fetchLogPage(0));
+    const [entriesResult, pageResult, tagsResult, stashesResult] = await Promise.all([
+      entriesTask,
+      pageTask,
+      tagsTask,
+      stashesTask,
     ]);
+    for (const result of [entriesResult, pageResult, tagsResult, stashesResult]) {
+      if (result.error) throw result.error;
+    }
+    if (!isCurrent()) return;
+    const entries = entriesResult.value;
+    const page = pageResult.value;
+    const tags = tagsResult.value;
+    const stashes = stashesResult.value;
     store.entries = entries;
     store.commits = page.commits;
     store.commitsHasMore = page.commits.length >= LOG_PAGE;
@@ -424,12 +521,23 @@ export async function refreshAll() {
     store.commitsLoading = false;
     store.tags = tags;
     store.stashes = stashes;
+    cacheRepo(repoPath, {
+      entries,
+      commits: store.commits,
+      commitsHasMore: store.commitsHasMore,
+      commitsCurLine: store.commitsCurLine,
+      branches: store.branches,
+      tags,
+      stashes,
+    });
     // 外部工具改动后仍保持当前选中的贮藏；记录已消失（被 pop/drop）时回到工作区状态
     if (store.selectedStash) {
       if (!stashes.some((s) => s.reflog === store.selectedStash)) clearStash();
       else {
         try {
-          store.stashFiles = await invoke("stash_files", { reflog: store.selectedStash });
+          const files = await invoke("stash_files", { reflog: store.selectedStash });
+          if (!isCurrent()) return;
+          store.stashFiles = files;
           if (store.stashPath && !store.stashFiles.some((f) => f.path === store.stashPath)) {
             store.stashPath = null;
             store.stashDiff = "";
@@ -438,8 +546,8 @@ export async function refreshAll() {
         } catch { /* 单次刷新失败不影响其余状态 */ }
       }
     }
-    await refreshSummary();
-  } catch (e) { fail(e); }
+    if (refreshRepo) await refreshSummary(repoPath);
+  } catch (e) { if (isCurrent()) fail(e); }
 }
 
 let externalCheckRunning = false;
@@ -452,7 +560,7 @@ export async function refreshIfChanged() {
   externalCheckRunning = true;
   try {
     const sum = await invoke("current_repo");
-    if (!sum || !store.repo || sum.path !== store.repo.path) return;
+    if (!sum || !sameRepoPath(store.repo && store.repo.path, sum.path)) return;
     if (store.busy || store.netOp) return;
     if (sum.rev === store.repo.rev) return;
     await refreshAll();
@@ -966,7 +1074,13 @@ const fToken = (id) => "f:" + id;
 const pkey = (pid) => pid || "root";
 
 const IS_WIN = /Windows/i.test(navigator.userAgent);
-function normPath(p) { return (IS_WIN ? p.toLowerCase() : p).replace(/\\/g, "/"); }
+function normPath(p) { return (IS_WIN ? String(p || "").toLowerCase() : String(p || "")).replace(/\\/g, "/"); }
+export function sameRepoPath(a, b) {
+  if (!a || !b) return false;
+  const left = normPath(a).replace(/\/+$/, "");
+  const right = normPath(b).replace(/\/+$/, "");
+  return left === right;
+}
 const baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 
 export function isUnderFolder(path) {
@@ -1038,6 +1152,7 @@ export function treeTokens(parentId) {
   for (const f of store.folders) if ((f.parentId || null) === pid) valid.push(fToken(f.id));
   for (const g of store.groups) if ((g.parentId || null) === pid) valid.push(gToken(g.id));
   for (const r of store.repos) {
+    if (!r || typeof r.path !== "string" || !r.path) continue;
     if ((store.membership[r.path] || null) !== pid) continue;
     if (isUnderFolder(r.path)) continue;
     valid.push(rToken(r.path));

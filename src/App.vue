@@ -8,6 +8,7 @@
     <SyncDialog v-if="store.syncPrompt" @close="store.syncPrompt = null" />
     <RewriteWarningDialog v-if="store.rewritePrompt" @close="store.rewritePrompt = null" />
     <StashDialog v-if="store.stashPrompt" @close="store.stashPrompt = null" />
+    <ExcludeFilesDialog v-if="store.excludePrompt" @close="store.excludePrompt = false" />
     <StashApplyDialog v-if="store.stashApplyPrompt" @close="store.stashApplyPrompt = null" />
     <BranchDialog v-if="store.branchPrompt" @close="store.branchPrompt = null" />
     <MergeDialog v-if="store.mergePrompt" @close="store.mergePrompt = null" />
@@ -18,8 +19,7 @@
 </template>
 
 <script>
-import { store, openRepo, closeAuthPrompt, scheduleBadges, refreshIfChanged } from "./store.js";
-import { rememberRepo, recentRepos } from "./recent.js";
+import { store, openRepo, closeAuthPrompt, scheduleBadges, refreshIfChanged, IS_WINDOWS } from "./store.js";
 import MainWindow from "./screens/MainWindow.vue";
 import CloneDialog from "./screens/CloneDialog.vue";
 import SettingsDialog from "./screens/SettingsDialog.vue";
@@ -28,6 +28,7 @@ import RemoteLoginDialog from "./screens/RemoteLoginDialog.vue";
 import SyncDialog from "./screens/SyncDialog.vue";
 import RewriteWarningDialog from "./screens/RewriteWarningDialog.vue";
 import StashDialog from "./screens/StashDialog.vue";
+import ExcludeFilesDialog from "./screens/ExcludeFilesDialog.vue";
 import StashApplyDialog from "./screens/StashApplyDialog.vue";
 import BranchDialog from "./screens/BranchDialog.vue";
 import MergeDialog from "./screens/MergeDialog.vue";
@@ -38,7 +39,7 @@ function readPrefs() {
 
 export default {
   name: "App",
-  components: { MainWindow, CloneDialog, SettingsDialog, InitRepoDialog, RemoteLoginDialog, SyncDialog, RewriteWarningDialog, StashDialog, StashApplyDialog, BranchDialog, MergeDialog },
+  components: { MainWindow, CloneDialog, SettingsDialog, InitRepoDialog, RemoteLoginDialog, SyncDialog, RewriteWarningDialog, StashDialog, ExcludeFilesDialog, StashApplyDialog, BranchDialog, MergeDialog },
   data() {
     return { store, showClone: false, showSettings: false, toastText: "", toastVisible: false, toastTimer: null, refreshTimer: null };
   },
@@ -49,12 +50,10 @@ export default {
     "store.error"(msg) {
       if (msg) { this.toast(msg); this.store.error = ""; }
     },
-    "store.repo"(repo) {
-      if (repo) { rememberRepo(repo); this.store.repos = recentRepos(); scheduleBadges(); }
-    },
   },
   mounted() {
     if (/Mac/i.test(navigator.userAgent)) document.body.classList.add("mac");
+    if (IS_WINDOWS) document.body.classList.add("win");
     this.autoOpen();
     scheduleBadges();
     window.addEventListener("focus", this.onWindowFocus);

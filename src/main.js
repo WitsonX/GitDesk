@@ -4,6 +4,9 @@ import "./styles/base.css";
 import "./styles/app.css";
 import "./styles/real.css";
 
+window.addEventListener("error", (e) => console.error("[GitDesk] error:", e.message, e.error && e.error.stack));
+window.addEventListener("unhandledrejection", (e) => console.error("[GitDesk] unhandledrejection:", e.reason));
+
 createApp(App).mount("#app");
 
 // 关闭 macOS WebKit 的自动更正 / 自动大写（输入框下方弹出的「D49a ✕」建议气泡）

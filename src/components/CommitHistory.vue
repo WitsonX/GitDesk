@@ -118,7 +118,7 @@ export default {
     };
   },
   watch: {
-    "store.repo"() { this.menu = null; this.fMenu = null; this.dialog = null; },
+    "store.repo.path"() { this.menu = null; this.fMenu = null; this.dialog = null; },
     "store.selectedCommit"() {
       // 侧边栏/搜索等外部来源选中提交时，把选中行滚动到可见
       this.$nextTick(() => {

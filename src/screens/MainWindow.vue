@@ -47,7 +47,7 @@
 
 <script>
 import { store, abortMerge, addRepoPaths, rebaseContinue, rebaseAbort, mergeContinue, openIn } from "../store.js";
-import { pickFolder } from "../dialog.js";
+import { pickFolder, confirmDialog } from "../dialog.js";
 import AppToolbar from "../components/AppToolbar.vue";
 import AppSidebar from "../components/AppSidebar.vue";
 import CommitHistory from "../components/CommitHistory.vue";
@@ -91,8 +91,8 @@ export default {
     },
   },
   watch: {
-    "store.repo"(repo) {
-      if (repo) this.$nextTick(() => this.clampLayout());
+    "store.repo.path"(repoPath) {
+      if (repoPath) this.$nextTick(() => this.clampLayout());
     },
   },
   mounted() {
@@ -166,7 +166,8 @@ export default {
     },
     async abort() {
       if (this.store.busy) return;
-      if (!confirm("中止合并将丢弃本次冲突解决进度，工作区回到合并前状态。确定中止？")) return;
+      const ok = await confirmDialog("中止合并将丢弃本次冲突解决进度，工作区回到合并前状态。确定中止？");
+      if (!ok) return;
       this.store.busy = true;
       try { await abortMerge(); this.toast("已中止合并，工作区已恢复"); }
       catch (e) { this.toast(String(e)); }
@@ -174,7 +175,8 @@ export default {
     },
     async abortRebaseAction() {
       if (this.store.busy) return;
-      if (!confirm("中止变基将丢弃本次同步中的冲突解决进度，并恢复到变基前的状态。确定中止？")) return;
+      const ok = await confirmDialog("中止变基将丢弃本次同步中的冲突解决进度，并恢复到变基前的状态。确定中止？");
+      if (!ok) return;
       this.store.busy = true;
       try {
         const res = await rebaseAbort();

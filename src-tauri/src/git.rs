@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const NET_TIMEOUT_SECS: u64 = 30;
@@ -10,11 +11,15 @@ const CLONE_TIMEOUT_SECS: u64 = 300;
 
 pub struct AppState {
     pub repo: Mutex<Option<PathBuf>>,
+    pub open_seq: AtomicU64,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        Self { repo: Mutex::new(None) }
+        Self {
+            repo: Mutex::new(None),
+            open_seq: AtomicU64::new(0),
+        }
     }
 }
 
@@ -387,74 +392,6 @@ fn repo_rev_digest(parts: &[&str]) -> String {
     format!("{:016x}", h.finish())
 }
 
-fn summarize(repo: &Path) -> Result<RepoSummary, String> {
-    let top = run_git(Some(repo), &["rev-parse", "--show-toplevel"])?;
-    let top = top.trim();
-    let top_path = Path::new(top);
-    let name = top_path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| top.to_string());
-    // 尚无提交的分支 HEAD 指向未创建，rev-parse 会失败，需要回退到 symbolic-ref 取分支名
-    let branch = match run_git(Some(top_path), &["rev-parse", "--abbrev-ref", "HEAD"]) {
-        Ok(s) => s.trim().to_string(),
-        Err(_) => run_git(Some(top_path), &["symbolic-ref", "--short", "HEAD"])
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
-    };
-    let detached = branch == "HEAD";
-    let branch = if detached { "分离 HEAD".to_string() } else { branch };
-
-    let (ahead, behind) = if branch == "分离 HEAD" {
-        detached_ab(top_path)
-    } else {
-        match run_git(Some(top_path), &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
-            Ok(s) => {
-                let mut it = s.split_whitespace();
-                let b = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                let a = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                (a, b)
-            }
-            Err(_) => (0, 0),
-        }
-    };
-
-    let status = run_git(Some(top_path), &["status", "--porcelain", "--untracked-files=all"])?;
-    let changes = status.lines().filter(|l| !l.trim().is_empty()).count();
-    let merging = is_merging(top_path);
-    let rebasing = is_rebasing(top_path);
-    let has_remote = run_git(Some(top_path), &["remote"])
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let head_hash = run_git(Some(top_path), &["rev-parse", "HEAD"]).unwrap_or_default();
-    let refs_now = run_git(
-        Some(top_path),
-        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash"],
-    )
-    .unwrap_or_default();
-    let rev = repo_rev_digest(&[
-        head_hash.trim(),
-        refs_now.trim(),
-        status.trim(),
-        if merging { "m" } else { "" },
-        if rebasing { "r" } else { "" },
-    ]);
-
-    Ok(RepoSummary { path: top.to_string(), name, branch, ahead, behind, changes, merging, rebasing, has_remote, detached, rev })
-}
-
-#[tauri::command]
-pub fn open_repo(path: String, state: tauri::State<AppState>) -> Result<RepoSummary, String> {
-    let p = PathBuf::from(&path);
-    let summary = summarize(&p)?;
-    *state.repo.lock().unwrap() = Some(PathBuf::from(&summary.path));
-    Ok(summary)
-}
-
-#[tauri::command]
-pub fn current_repo(state: tauri::State<AppState>) -> Option<RepoSummary> {
-    let guard = state.repo.lock().unwrap();
-    guard.as_ref().and_then(|p| summarize(p).ok())
-}
-
 #[derive(Serialize)]
 pub struct FileEntry {
     pub path: String,
@@ -462,27 +399,163 @@ pub struct FileEntry {
     pub y: char,
 }
 
-fn read_status(repo: &Path) -> Result<Vec<FileEntry>, String> {
-    let out = run_git(Some(repo), &["status", "--porcelain", "--untracked-files=all"])?;
+struct StatusInfo {
+    entries: Vec<FileEntry>,
+    branch: String,
+    detached: bool,
+    ahead: u32,
+    behind: u32,
+    head_hash: String,
+    raw: String,
+}
+
+fn parse_status_info(out: String) -> StatusInfo {
     let mut entries = Vec::new();
+    let mut branch = String::new();
+    let mut detached = false;
+    let mut ahead = 0;
+    let mut behind = 0;
+    let mut head_hash = String::new();
     for line in out.lines() {
-        if line.len() < 4 { continue; }
-        let x = line.chars().next().unwrap_or(' ');
-        let y = line.chars().nth(1).unwrap_or(' ');
-        let mut path = line[3..].to_string();
-        if let Some(pos) = path.find(" -> ") {
-            path = path[pos + 4..].to_string();
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            branch = rest.to_string();
+            detached = branch == "(detached)";
+        } else if let Some(rest) = line.strip_prefix("# branch.oid ") {
+            head_hash = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for token in rest.split_whitespace() {
+                if let Some(n) = token.strip_prefix('+') { ahead = n.parse().unwrap_or(0); }
+                if let Some(n) = token.strip_prefix('-') { behind = n.parse().unwrap_or(0); }
+            }
+        } else if let Some(path) = line.strip_prefix("? ") {
+            entries.push(FileEntry { path: path.trim_matches('"').to_string(), x: '?', y: '?' });
+        } else if line.starts_with("1 ") || line.starts_with("2 ") {
+            let mut fields = line.splitn(9, ' ');
+            fields.next();
+            let xy = fields.next().unwrap_or("");
+            if let Some(path) = fields.nth(6) {
+                let mut path = path.to_string();
+                if let Some(pos) = path.find(" -> ") { path = path[pos + 4..].to_string(); }
+                let mut chars = xy.chars();
+                entries.push(FileEntry {
+                    path: path.trim_matches('"').to_string(),
+                    x: chars.next().unwrap_or(' '),
+                    y: chars.next().unwrap_or(' '),
+                });
+            }
+        } else if line.starts_with("u ") {
+            let mut fields = line.splitn(11, ' ');
+            fields.next();
+            let xy = fields.next().unwrap_or("");
+            if let Some(path) = fields.nth(8) {
+                let mut chars = xy.chars();
+                entries.push(FileEntry {
+                    path: path.trim_matches('"').to_string(),
+                    x: chars.next().unwrap_or(' '),
+                    y: chars.next().unwrap_or(' '),
+                });
+            }
         }
-        let path = path.trim_matches('"').to_string();
-        entries.push(FileEntry { path, x, y });
     }
-    Ok(entries)
+    if detached { branch = "分离 HEAD".to_string(); }
+    StatusInfo { entries, branch, detached, ahead, behind, head_hash, raw: out }
+}
+
+fn read_status_info(repo: &Path) -> Result<StatusInfo, String> {
+    let out = run_git(Some(repo), &["status", "--porcelain=v2", "--branch", "--untracked-files=all"])?;
+    Ok(parse_status_info(out))
+}
+
+fn read_status(repo: &Path) -> Result<Vec<FileEntry>, String> {
+    Ok(read_status_info(repo)?.entries)
+}
+
+fn summarize_with_status(repo: &Path, status: &StatusInfo) -> Result<RepoSummary, String> {
+    let top = run_git(Some(repo), &["rev-parse", "--show-toplevel"])?;
+    let top = top.trim();
+    let top_path = Path::new(top);
+    let name = top_path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| top.to_string());
+    let mut ahead = status.ahead;
+    let mut behind = status.behind;
+    if status.detached {
+        (ahead, behind) = detached_ab(top_path);
+    }
+    let merging = is_merging(top_path);
+    let rebasing = is_rebasing(top_path);
+    let has_remote = run_git(Some(top_path), &["remote"])
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let refs_now = run_git(
+        Some(top_path),
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash"],
+    )
+    .unwrap_or_default();
+    let rev = repo_rev_digest(&[
+        status.head_hash.trim(),
+        refs_now.trim(),
+        status.raw.trim(),
+        if merging { "m" } else { "" },
+        if rebasing { "r" } else { "" },
+    ]);
+    Ok(RepoSummary {
+        path: top.to_string(),
+        name,
+        branch: status.branch.clone(),
+        ahead,
+        behind,
+        changes: status.entries.len(),
+        merging,
+        rebasing,
+        has_remote,
+        detached: status.detached,
+        rev,
+    })
+}
+
+fn summarize(repo: &Path) -> Result<RepoSummary, String> {
+    let status = read_status_info(repo)?;
+    summarize_with_status(repo, &status)
+}
+
+#[derive(Serialize)]
+pub struct OpenRepoResult {
+    pub repo: RepoSummary,
+    pub entries: Vec<FileEntry>,
 }
 
 #[tauri::command]
-pub fn repo_status(state: tauri::State<AppState>) -> Result<Vec<FileEntry>, String> {
+pub async fn open_repo(path: String, state: tauri::State<'_, AppState>) -> Result<OpenRepoResult, String> {
+    let seq = state.open_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let p = PathBuf::from(path);
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let status = read_status_info(&p)?;
+        let repo = summarize_with_status(&p, &status)?;
+        Ok::<_, String>(OpenRepoResult { repo, entries: status.entries })
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))??;
+    // 快速切换仓库时，较慢的旧请求不能把后端当前仓库改回去。
+    if state.open_seq.load(Ordering::SeqCst) == seq {
+        *state.repo.lock().unwrap() = Some(PathBuf::from(&opened.repo.path));
+    }
+    Ok(opened)
+}
+
+#[tauri::command]
+pub async fn current_repo(state: tauri::State<'_, AppState>) -> Result<Option<RepoSummary>, String> {
+    let repo = state.repo.lock().unwrap().clone();
+    let Some(repo) = repo else { return Ok(None); };
+    tauri::async_runtime::spawn_blocking(move || summarize(&repo).ok())
+        .await
+        .map_err(|e| format!("任务执行失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn repo_status(state: tauri::State<'_, AppState>) -> Result<Vec<FileEntry>, String> {
     let repo = repo_path(&state)?;
-    read_status(&repo)
+    tauri::async_runtime::spawn_blocking(move || read_status(&repo))
+        .await
+        .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
 #[derive(Serialize)]
@@ -602,6 +675,7 @@ fn cur_line(repo: &Path, scope: &str, show_remotes: bool, order: &str) -> Result
     Ok((cur, in_scope))
 }
 
+#[cfg(test)]
 fn read_log_from(repo: &Path, skip: u32, limit: u32, scope: &str, show_remotes: bool, order: &str) -> Result<LogPage, String> {
     read_log_filtered(repo, skip, limit, scope, show_remotes, order, None, None)
 }
@@ -693,7 +767,7 @@ fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, sho
 }
 
 #[tauri::command]
-pub fn repo_log(
+pub async fn repo_log(
     limit: u32,
     skip: Option<u32>,
     scope: Option<String>,
@@ -701,13 +775,17 @@ pub fn repo_log(
     order: Option<String>,
     file: Option<String>,
     hashes: Option<Vec<String>>,
-    state: tauri::State<AppState>,
+    state: tauri::State<'_, AppState>,
 ) -> Result<LogPage, String> {
     let repo = repo_path(&state)?;
     let scope = scope.unwrap_or_else(|| "all".to_string());
     let show_remotes = show_remotes.unwrap_or(true);
     let order = order.unwrap_or_else(|| "topo".to_string());
-    read_log_filtered(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order, file.as_deref(), hashes.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        read_log_filtered(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order, file.as_deref(), hashes.as_deref())
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
 #[derive(Serialize)]
@@ -1554,23 +1632,33 @@ fn parse_branch_lines(out: &str, kind: &str, result: &mut Vec<BranchInfo>) {
     }
 }
 
-#[tauri::command]
-pub fn branches(state: tauri::State<AppState>) -> Result<Vec<BranchInfo>, String> {
-    let repo = repo_path(&state)?;
+fn branches_in(repo: &Path) -> Result<Vec<BranchInfo>, String> {
     let fmt = "%(refname)%09%(refname:short)%09%(objectname)%09%(HEAD)";
     let mut result = Vec::new();
     for (refdir, kind) in [("refs/heads", "local"), ("refs/remotes", "remote")] {
-        let out = run_git(Some(&repo), &["for-each-ref", refdir, &format!("--format={fmt}")])?;
+        let out = run_git(Some(repo), &["for-each-ref", refdir, &format!("--format={fmt}")])?;
         parse_branch_lines(&out, kind, &mut result);
     }
     Ok(result)
 }
 
 #[tauri::command]
-pub fn tags(state: tauri::State<AppState>) -> Result<Vec<String>, String> {
+pub async fn branches(state: tauri::State<'_, AppState>) -> Result<Vec<BranchInfo>, String> {
     let repo = repo_path(&state)?;
-    let out = run_git(Some(&repo), &["tag", "--sort=-creatordate"])?;
-    Ok(out.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
+    tauri::async_runtime::spawn_blocking(move || branches_in(&repo))
+        .await
+        .map_err(|e| format!("任务执行失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn tags(state: tauri::State<'_, AppState>) -> Result<Vec<String>, String> {
+    let repo = repo_path(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = run_git(Some(&repo), &["tag", "--sort=-creatordate"])?;
+        Ok(out.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
+    })
+    .await
+    .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
 #[derive(Serialize, Clone)]
@@ -1687,8 +1775,11 @@ fn stash_action_in(repo: &Path, action: &str, reflog: &str, reindex: bool) -> Re
 }
 
 #[tauri::command]
-pub fn stashes(state: tauri::State<AppState>) -> Result<Vec<StashInfo>, String> {
-    stash_list_in(&repo_path(&state)?)
+pub async fn stashes(state: tauri::State<'_, AppState>) -> Result<Vec<StashInfo>, String> {
+    let repo = repo_path(&state)?;
+    tauri::async_runtime::spawn_blocking(move || stash_list_in(&repo))
+        .await
+        .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
 #[tauri::command]
@@ -3124,6 +3215,18 @@ mod tests {
         let status = run_git(Some(&dir), &["status", "--porcelain"]).unwrap();
         assert!(status.contains("A  b.txt"), "--index 应恢复暂存状态，实际：{status}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_v2_parses_rename_and_spaces() {
+        let out = "# branch.oid 1234567890abcdef\n# branch.head main\n# branch.ab +2 -1\n2 R. N... 100644 100644 100644 1111111 2222222 old name.txt -> new name.txt\n? folder/new file.txt\n";
+        let info = parse_status_info(out.to_string());
+        assert_eq!(info.branch, "main");
+        assert_eq!((info.ahead, info.behind), (2, 1));
+        assert_eq!(info.entries.len(), 2);
+        assert_eq!(info.entries[0].path, "new name.txt");
+        assert_eq!((info.entries[0].x, info.entries[0].y), ('R', '.'));
+        assert_eq!(info.entries[1].path, "folder/new file.txt");
     }
 
     #[test]

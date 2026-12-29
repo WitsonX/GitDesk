@@ -3,6 +3,7 @@ mod git;
 use git::AppState;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tauri::Manager;
 
 #[tauri::command]
 fn app_version() -> String {
@@ -330,6 +331,19 @@ pub fn run() {
             git::remote_web_url,
             git::save_credential,
         ])
+        // Windows 自定义标题栏：tauri.windows.conf.json 里的 decorations:false 是编译期
+        // 注入 generate_context! 的，已编译的二进制（或 build script 未重跑时）仍带原生标题栏。
+        // 启动时强制去掉装饰作为兜底，保证工具栏（含最小化 / 最大化 / 关闭）是唯一标题栏。
+        .setup(|app| {
+            if std::env::consts::OS == "windows" {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_decorations(false);
+                    // 无边框窗口默认没有阴影，Windows 11 上开启阴影与圆角
+                    let _ = win.set_shadow(true);
+                }
+            }
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

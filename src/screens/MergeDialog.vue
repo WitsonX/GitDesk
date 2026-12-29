@@ -135,6 +135,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { store, mergeBranch, abortMerge, rebaseAbort, openIn, fetchMergeLog } from "../store.js";
 import { layoutGraph, refBadges, parseDiff, relativeDate } from "../gitutil.js";
+import { confirmDialog } from "../dialog.js";
 
 const ROW_H = 24;
 const LANE_W = 11;
@@ -284,7 +285,8 @@ export default {
     },
     async abort() {
       if (this.busy) return;
-      if (!confirm(`中止${this.rebase ? "变基" : "合并"}将回到操作前的状态，确定中止？`)) return;
+      const ok = await confirmDialog(`中止${this.rebase ? "变基" : "合并"}将回到操作前的状态，确定中止？`);
+      if (!ok) return;
       this.busy = true;
       try {
         if (this.rebase) await rebaseAbort(); else await abortMerge();

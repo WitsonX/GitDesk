@@ -178,8 +178,8 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction } from "../store.js";
-import { pickFolder } from "../dialog.js";
+import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction, sameRepoPath } from "../store.js";
+import { pickFolder, confirmDialog } from "../dialog.js";
 import { relativeDate } from "../gitutil.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
@@ -226,15 +226,6 @@ export default {
     if (!window.__TAURI_INTERNALS__) return;
     for (const f of store.folders) scanFolder(f.id);
     this.unlistenDrop = await getCurrentWebview().onDragDropEvent((e) => this.onExternalDrag(e.payload));
-  },
-  watch: {
-    "store.repo"(repo) {
-      if (!repo) return;
-      this.$nextTick(() => {
-        const el = this.$el && this.$el.querySelector(".repo.active");
-        if (el) el.scrollIntoView({ block: "nearest" });
-      });
-    },
   },
   beforeUnmount() {
     window.removeEventListener("mousedown", this.onGlobalMouseDown);
@@ -342,9 +333,12 @@ export default {
         }
       };
       walkTokens(null, 0, false);
-      rows.push({ kind: "foldbox", key: "foldbox", open: this.store.foldOpen, depth: 0 });
-      if (this.store.foldOpen) {
-        for (const t of this.store.folded) pushToken(t, 0, true);
+      // 折叠区为空时不显示折叠条；拖拽过程中仍保留以便拖入首个折叠项
+      if (this.store.folded.length || this.dragItem) {
+        rows.push({ kind: "foldbox", key: "foldbox", open: this.store.foldOpen, depth: 0 });
+        if (this.store.foldOpen) {
+          for (const t of this.store.folded) pushToken(t, 0, true);
+        }
       }
       return rows;
     },
@@ -355,7 +349,7 @@ export default {
     },
   },
   methods: {
-    isActive(r) { return this.store.repo && r.path === this.store.repo.path; },
+    isActive(r) { return sameRepoPath(this.store.repo && this.store.repo.path, r.path); },
     repoInfoFor(p) {
       const r = this.store.repos.find((x) => x.path === p);
       if (r) return { path: p, name: this.store.aliases[p] || r.name, base: r.name, branch: r.branch || "" };
@@ -524,8 +518,9 @@ export default {
       } catch (e) { this.toast(String(e)); }
       finally { this.batchPulling = false; }
     },
-    removeFolder(f) {
-      if (!window.confirm(`移除目录项目「${f.name}」？\n其中的仓库会一并从列表移出（仅移出列表，不会删除磁盘上的文件）。`)) return;
+    async removeFolder(f) {
+      const ok = await confirmDialog(`移除目录项目「${f.name}」？\n其中的仓库会一并从列表移出（仅移出列表，不会删除磁盘上的文件）。`);
+      if (!ok) return;
       const norm = (p) => p.replace(/\\/g, "/").toLowerCase();
       const base = norm(f.path).replace(/\/+$/, "");
       const activeInside = this.store.repo && norm(this.store.repo.path).startsWith(base + "/");
@@ -955,19 +950,23 @@ export default {
       }
       this.menu = null;
     },
-    removeRepo(r) {
+    async removeRepo(r) {
       const name = this.store.aliases[r.path] || r.name;
-      if (!window.confirm(`从列表移除「${name}」？\n仅移出列表，不会删除磁盘上的仓库文件。`)) return;
-      if (this.isActive(r) && this.store.repo.path === r.path) {
+      const ok = await confirmDialog(`从列表移除「${name}」？\n仅移出列表，不会删除磁盘上的仓库文件。`);
+      if (!ok) return;
+      if (this.isActive(r)) {
         this.toast("当前打开的仓库已移出列表");
       }
       forgetRepo(r.path);
     },
-    removeGroup(g) {
+    async removeGroup(g) {
       const empty = this.countRepos(g.id) === 0
         && !this.store.groups.some((x) => x.parentId === g.id)
         && !this.store.folders.some((x) => (x.parentId || null) === g.id);
-      if (!empty && !window.confirm(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`)) return;
+      if (!empty) {
+        const ok = await confirmDialog(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`);
+        if (!ok) return;
+      }
       deleteGroup(g.id);
     },
     // 分支行右键：切换到此分支 / 打开「删除分支」页并预选
@@ -1066,8 +1065,9 @@ export default {
         this.toast(typeof err === "string" ? err : (err && err.message) || String(err));
       } finally { this.store.busy = false; }
     },
-    confirmStashDrop(s) {
-      if (!window.confirm(`删除贮藏 ${s.reflog}「${s.message}」？此操作不可恢复。`)) return;
+    async confirmStashDrop(s) {
+      const ok = await confirmDialog(`删除贮藏 ${s.reflog}「${s.message}」？此操作不可恢复。`);
+      if (!ok) return;
       this.stashAct("drop", s);
     },
     // 远端分支不能双击检出，单击同样只选中其尖端提交

@@ -84,12 +84,25 @@
         <div v-if="!flatEntries.length" class="sd-empty">{{ searching ? "搜索中…" : "没有匹配的提交、分支或文件" }}</div>
       </div>
     </div>
+    <div v-if="isWin" class="win-ctl" data-tauri-drag-region="false">
+      <button class="wc" title="最小化" @click="winMinimize">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1 6h10" /></svg>
+      </button>
+      <button class="wc" :title="maximized ? '还原' : '最大化'" @click="winMaximize">
+        <svg v-if="maximized" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M4 4h7v7H4z" /><path d="M1.5 9V1.5h7" /></svg>
+        <svg v-else width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" /></svg>
+      </button>
+      <button class="wc close" title="关闭" @click="winClose">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9" /></svg>
+      </button>
+    </div>
   </div>
 </template>
 
 <script>
 import { invoke } from "@tauri-apps/api/core";
-import { store, isRepoChecking, doFetch, doPull, doPush, getDivergenceInfo, showDivergedPrompt, showSyncPrompt, setHistoryFilter, revealCommit, showCommits } from "../store.js";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { store, isRepoChecking, doFetch, doPull, doPush, getDivergenceInfo, showDivergedPrompt, showSyncPrompt, setHistoryFilter, revealCommit, showCommits, IS_WINDOWS } from "../store.js";
 import { relativeDate } from "../gitutil.js";
 
 export default {
@@ -97,7 +110,7 @@ export default {
   inject: ["toast"],
   emits: ["open-clone", "open-settings"],
   data() {
-    return { store, q: "", searchOpen: false, searching: false, commitResults: [], fileResults: [], activeIdx: 0 };
+    return { store, q: "", searchOpen: false, searching: false, commitResults: [], fileResults: [], activeIdx: 0, isWin: IS_WINDOWS, maximized: false };
   },
   computed: {
     checking() {
@@ -168,12 +181,30 @@ export default {
   },
   mounted() {
     document.addEventListener("mousedown", this.onDocMouseDown);
+    if (this.isWin) {
+      this.syncMaximized();
+      window.addEventListener("resize", this.syncMaximized);
+    }
   },
   beforeUnmount() {
     clearTimeout(this._deb);
     document.removeEventListener("mousedown", this.onDocMouseDown);
+    window.removeEventListener("resize", this.syncMaximized);
   },
   methods: {
+    // Windows 自定义标题栏：工具栏本身就是标题栏，右侧补上窗口控制按钮
+    async syncMaximized() {
+      try { this.maximized = await getCurrentWindow().isMaximized(); } catch { /* 非 Tauri 环境 */ }
+    },
+    async winMinimize() {
+      try { await getCurrentWindow().minimize(); } catch { /* 非 Tauri 环境 */ }
+    },
+    async winMaximize() {
+      try { await getCurrentWindow().toggleMaximize(); this.syncMaximized(); } catch { /* 非 Tauri 环境 */ }
+    },
+    async winClose() {
+      try { await getCurrentWindow().close(); } catch { /* 非 Tauri 环境 */ }
+    },
     async runFetch() {
       this.store.busy = true;
       this.store.netOp = "fetch";

@@ -4,11 +4,15 @@
       <div class="split-head">
         <input type="checkbox" :checked="false" @click.stop.prevent="toggleMany(workRows)" />
         <span class="fl-title">未暂存文件 <span class="n">{{ workRows.length }}</span></span>
+        <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
+          <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
+        </span>
         <span class="fl-tools">
-          <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
-            <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
-          </span>
-          <span class="fl-btn icon" @click="openMenu($event, 'view')">
+        <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
+          <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
+        </span>
+        <span class="fl-btn icon" @click="openMenu($event, 'view')">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="M8 6h12M8 12h12M8 18h12M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
             </svg>
@@ -37,6 +41,10 @@
         <div class="split-head sticky" ref="fluidBar">
           <input type="checkbox" :checked="fluidOnStaged && stagedRows.length > 0" @click.stop.prevent="toggleFluid" />
           <span class="fl-title">{{ fluidOnStaged ? "已暂存文件" : "未暂存文件" }} <span class="n">{{ fluidOnStaged ? stagedRows.length : workRows.length }}</span></span>
+          <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
+            <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
+          </span>
           <span class="fl-tools">
             <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
               <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
@@ -65,6 +73,10 @@
         <div class="split-head sticky">
           <input type="checkbox" :checked="noneAllStaged" @click.stop.prevent="toggleMany(pendingRows)" />
           <span class="fl-title">待定的文件 <span class="n">{{ pendingRows.length }}</span></span>
+          <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
+            <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
+          </span>
           <span class="fl-tools">
             <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
               <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
@@ -128,6 +140,7 @@
       </template>
     </div>
     <div v-if="marquee" class="marquee" :style="marqueeStyle"></div>
+    <div v-if="tip" class="tip-bubble below multi" :style="{ left: tip.x + 'px', top: tip.y + 'px' }">{{ tip.text }}</div>
   </div>
 </template>
 
@@ -135,6 +148,7 @@
 import { store, stagedFiles, unstagedFiles, untrackedFiles, stage, unstage, selectFile, doCommit, doPush, undoLastCommit, revertCommit, getPushedInfo, showSyncPrompt, openIn, ignorePaths, stopTracking, removePaths, resetPaths, copyText } from "../store.js";
 import { invoke } from "@tauri-apps/api/core";
 import { SORTS, VIEWS, sortLabel, sortFiles } from "../filelist.js";
+import { parseExcludeRules, createExcludeMatcher } from "../excludeRules.js";
 import { statusLabel } from "../gitutil.js";
 import FileGroup from "./FileGroup.vue";
 
@@ -176,6 +190,7 @@ export default {
       marqueeDrag: false,
       suppressClick: false,
       menu: null,
+      tip: null,
       sortOptions: SORTS,
       viewOptions: VIEWS,
       stageViewOptions: STAGE_VIEWS,
@@ -189,9 +204,31 @@ export default {
       const list = stagedFiles().map((f) => ({ ...f, staged: true, hasWork: this.workPaths.has(f.path) }));
       return sortFiles(list, this.sort);
     },
-    workRows() {
+    excludeRules() { return parseExcludeRules(this.store.excludeRulesText); },
+    excludeMatcher() { return createExcludeMatcher(this.excludeRules); },
+    allWorkRows() {
       const list = [...unstagedFiles(), ...untrackedFiles()].map((f) => ({ ...f, staged: false, hasWork: true }));
       return sortFiles(list, this.sort);
+    },
+    workRows() {
+      // 排除规则只过滤未暂存列表的显示，不影响 Git 状态与已暂存文件
+      if (!this.excludeRules.length) return this.allWorkRows;
+      const match = this.excludeMatcher;
+      return this.allWorkRows.filter((f) => !match(f.path));
+    },
+    hiddenWorkFiles() {
+      if (!this.excludeRules.length) return [];
+      const match = this.excludeMatcher;
+      return this.allWorkRows.filter((f) => match(f.path));
+    },
+    hiddenWorkCount() { return this.hiddenWorkFiles.length; },
+    excludeTip() {
+      if (!this.excludeRules.length) return "排除的文件 / 目录\n按规则隐藏未暂存文件（点击查看规则）";
+      const n = this.hiddenWorkCount;
+      if (!n) return `排除的文件 / 目录 · ${this.excludeRules.length} 条规则\n当前没有命中未暂存文件（点击查看规则）`;
+      const preview = this.hiddenWorkFiles.slice(0, 8).map((f) => f.path).join("\n");
+      const more = n > 8 ? `\n… 以及另外 ${n - 8} 个，点击查看全部` : "";
+      return `已隐藏 ${n} 个未暂存文件（点击查看规则）：\n${preview}${more}`;
     },
     pendingRows() {
       const map = new Map();
@@ -200,7 +237,9 @@ export default {
         if (map.has(f.path)) map.get(f.path).hasWork = true;
         else map.set(f.path, { ...f, staged: false, hasWork: true });
       }
-      return sortFiles([...map.values()], this.sort);
+      const match = this.excludeMatcher;
+      const list = this.excludeRules.length ? [...map.values()].filter((f) => f.staged || !match(f.path)) : [...map.values()];
+      return sortFiles(list, this.sort);
     },
     sortLabel() { return sortLabel(this.sort); },
     marqueeStyle() {
@@ -269,8 +308,8 @@ export default {
       this.cursor = "";
       this.rowMenu = null;
     },
-    "store.repo"(val, old) {
-      if (old && val && old.path === val.path) return;
+    "store.repo.path"(val, old) {
+      if (val === old) return;
       this.cursor = "";
       this.selectedKeys = [];
       this.anchorKey = "";
@@ -827,8 +866,14 @@ export default {
       }
       this.cursorToParent(entries, cur);
     },
+    showExcludeTip(e) {
+      const r = e.currentTarget.getBoundingClientRect();
+      this.tip = { text: this.excludeTip, x: Math.max(6, Math.min(r.left, window.innerWidth - 390)), y: r.bottom + 6 };
+    },
     onGlobalKey(e) {
+      if (this.store.excludePrompt) return;
       if (e.key === "Escape") {
+        this.tip = null;
         this.menu = null;
         this.rowMenu = null;
         this.confirmUndo = false;
@@ -948,3 +993,7 @@ export default {
   },
 };
 </script>
+
+<style scoped>
+.tip-bubble.multi { white-space: pre-line; max-width: 380px; line-height: 1.55; overflow-wrap: anywhere; }
+</style>

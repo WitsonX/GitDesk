@@ -143,6 +143,7 @@ import {
   store, doPull, doPush, refreshDivergence, rebaseAbort, abortMerge, openIn,
 } from "../store.js";
 import { relativeDate } from "../gitutil.js";
+import { confirmDialog } from "../dialog.js";
 
 const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
@@ -286,7 +287,8 @@ export default {
       if (this.busy || !this.conflict) return;
       const isMerge = this.conflict.operation === "merge";
       const label = isMerge ? "合并" : "变基";
-      if (!window.confirm(`中止${label}会丢弃本次同步中的冲突解决进度，并恢复到${label}前的状态。确定中止？`)) return;
+      const ok = await confirmDialog(`中止${label}会丢弃本次同步中的冲突解决进度，并恢复到${label}前的状态。确定中止？`);
+      if (!ok) return;
       this.busy = "abort";
       this.error = "";
       try {
