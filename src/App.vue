@@ -9,6 +9,8 @@
     <RewriteWarningDialog v-if="store.rewritePrompt" @close="store.rewritePrompt = null" />
     <StashDialog v-if="store.stashPrompt" @close="store.stashPrompt = null" />
     <StashApplyDialog v-if="store.stashApplyPrompt" @close="store.stashApplyPrompt = null" />
+    <BranchDialog v-if="store.branchPrompt" @close="store.branchPrompt = null" />
+    <MergeDialog v-if="store.mergePrompt" @close="store.mergePrompt = null" />
     <RemoteLoginDialog v-if="store.authPrompt" :info="store.authPrompt" @close="closeAuthPrompt" />
 
     <div class="toast" :class="{ show: toastVisible }">{{ toastText }}</div>
@@ -27,6 +29,8 @@ import SyncDialog from "./screens/SyncDialog.vue";
 import RewriteWarningDialog from "./screens/RewriteWarningDialog.vue";
 import StashDialog from "./screens/StashDialog.vue";
 import StashApplyDialog from "./screens/StashApplyDialog.vue";
+import BranchDialog from "./screens/BranchDialog.vue";
+import MergeDialog from "./screens/MergeDialog.vue";
 
 function readPrefs() {
   try { return JSON.parse(localStorage.getItem("gitdesk.prefs")) || {}; } catch { return {}; }
@@ -34,7 +38,7 @@ function readPrefs() {
 
 export default {
   name: "App",
-  components: { MainWindow, CloneDialog, SettingsDialog, InitRepoDialog, RemoteLoginDialog, SyncDialog, RewriteWarningDialog, StashDialog, StashApplyDialog },
+  components: { MainWindow, CloneDialog, SettingsDialog, InitRepoDialog, RemoteLoginDialog, SyncDialog, RewriteWarningDialog, StashDialog, StashApplyDialog, BranchDialog, MergeDialog },
   data() {
     return { store, showClone: false, showSettings: false, toastText: "", toastVisible: false, toastTimer: null, refreshTimer: null };
   },

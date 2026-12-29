@@ -76,6 +76,8 @@ export const store = reactive({
   rewritePrompt: null,
   stashPrompt: null,
   stashApplyPrompt: null,
+  branchPrompt: null,
+  mergePrompt: null,
   badges: {},
   display: readDisplay(),
   historyFilter: readHistoryFilter(),
@@ -120,6 +122,19 @@ function fetchLogPage(skip) {
     order: store.historyFilter.order,
     file: store.historyFilter.file || null,
     hashes: store.historyFilter.hashes || null,
+  });
+}
+
+/** 「根据日志合并」弹窗独立取一页提交，不影响主界面的历史筛选 */
+export function fetchMergeLog(scope, showRemotes, order) {
+  return invoke("repo_log", {
+    limit: LOG_PAGE,
+    skip: 0,
+    scope,
+    showRemotes: !!showRemotes,
+    order: order === "date" ? "date" : "topo",
+    file: null,
+    hashes: null,
   });
 }
 
@@ -433,7 +448,7 @@ let externalCheckRunning = false;
 // 指纹不变就什么都不做，避免重载已加载的历史分页；变化时才整体刷新。
 export async function refreshIfChanged() {
   if (!store.repo || store.busy || store.netOp || externalCheckRunning) return;
-  if (store.syncPrompt || store.rewritePrompt || store.authPrompt || store.pendingInit || store.stashPrompt || store.stashApplyPrompt) return;
+  if (store.syncPrompt || store.rewritePrompt || store.authPrompt || store.pendingInit || store.stashPrompt || store.stashApplyPrompt || store.branchPrompt || store.mergePrompt) return;
   externalCheckRunning = true;
   try {
     const sum = await invoke("current_repo");
@@ -636,6 +651,40 @@ export async function undoLastCommit() {
 export async function createBranch(name, at) {
   await invoke("create_branch", { name, at });
   await refreshAll();
+}
+
+/** 工具栏「分支」：基于任意引用/提交创建分支，可选立即切换过去 */
+export async function createBranchAt(name, at, checkout = false) {
+  await invoke("create_branch", { name, at });
+  if (checkout) {
+    try {
+      await invoke("checkout_branch", { name });
+    } catch (e) {
+      await refreshAll();
+      throw `分支「${name}」已创建，但切换失败：${errText(e)}`;
+    }
+  }
+  await refreshAll();
+}
+
+/** 工具栏「分支 → 删除分支」：本地 branch -d/-D，远端 push --delete，需要登录时复用登录弹窗 */
+export async function deleteBranches(refs, force = false) {
+  return syncRequest(() => invoke("delete_branches", { refs, force: !!force }));
+}
+
+/** 工具栏「合并」：把日志里选中的提交合并进当前分支，或用变基代替合并 */
+export async function mergeBranch(source, { noFf = false, squash = false, noCommit = false, includeLog = false, rebase = false } = {}) {
+  const res = rebase
+    ? await invoke("rebase_onto", { source })
+    : await invoke("merge_branch", {
+        source,
+        noFf: !!noFf,
+        squash: !!squash,
+        noCommit: !!noCommit,
+        includeLog: !!includeLog,
+      });
+  await refreshAll();
+  return res;
 }
 
 export async function createTag(name, hash, message) {

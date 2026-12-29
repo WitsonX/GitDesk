@@ -96,8 +96,8 @@
       <div class="tgroup" @click="open.branches = !open.branches">{{ open.branches ? "▾" : "▸" }} 分支</div>
       <template v-if="open.branches">
         <div class="titem" v-for="b in localBranches" :key="b.name" :class="{ active: b.current }"
-             @click="selectBranch(b)" @dblclick="switchBranch(b)"
-             :title="b.current ? '当前分支 · 单击在历史列表选中此分支的提交' : '单击：在历史列表选中此分支的提交\n双击：切换到此分支'">
+             @click="selectBranch(b)" @dblclick="switchBranch(b)" @contextmenu.prevent.stop="openBranchMenu($event, b)"
+             :title="b.current ? '当前分支 · 单击在历史列表选中此分支的提交' : '单击：在历史列表选中此分支的提交\n双击：切换到此分支\n右键：删除分支'">
           <span class="glyph">⑂</span>{{ b.name }}
         </div>
       </template>
@@ -116,7 +116,8 @@
             <span class="tnum">{{ row.count }}</span>
           </div>
           <div v-else class="titem ttree" :style="{ paddingLeft: remotePad(row) + 'px' }"
-               @click="selectRemoteBranch(row.branch)" :title="row.branch + '\n单击：在历史列表选中此远端分支的提交'">
+               @click="selectRemoteBranch(row.branch)" @contextmenu.prevent.stop="openBranchMenu($event, { name: row.branch, kind: 'remote', current: false })"
+               :title="row.branch + '\n单击：在历史列表选中此远端分支的提交\n右键：删除分支'">
             <span class="glyph">⑂</span>
             <span class="tlabel">{{ row.name }}</span>
           </div>
@@ -968,6 +969,24 @@ export default {
         && !this.store.folders.some((x) => (x.parentId || null) === g.id);
       if (!empty && !window.confirm(`删除分组「${g.name}」？\n其中的仓库和子分组会移到上级，不会删除磁盘文件。`)) return;
       deleteGroup(g.id);
+    },
+    // 分支行右键：切换到此分支 / 打开「删除分支」页并预选
+    openBranchMenu(e, b) {
+      this.tip = null;
+      const items = [];
+      if (b.kind === "local" && !b.current) {
+        items.push({ label: "切换到此分支", act: () => this.switchBranch(b) });
+        items.push({ sep: true });
+      }
+      items.push({ label: "删除分支…", danger: true, disabled: !!b.current, act: () => this.askDeleteBranch(b) });
+      const w = 200, h = items.length * 30 + 20;
+      const x = Math.max(6, Math.min(e.clientX, window.innerWidth - w - 8));
+      const y = Math.max(6, Math.min(e.clientY, window.innerHeight - h - 8));
+      this.menu = { x, y, items, target: null, showColors: false };
+    },
+    askDeleteBranch(b) {
+      this.menu = null;
+      this.store.branchPrompt = { tab: "delete", preselect: `${b.kind}:${b.name}` };
     },
     // 单击只在历史列表里选中该分支尖端提交（不筛选、不切换）；延迟执行，双击时取消
     selectBranch(b) {

@@ -37,10 +37,10 @@
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></span>提交
       <span class="count" v-if="store.repo && store.repo.changes">{{ store.repo.changes }}</span>
     </button>
-    <button class="tbtn" :data-tip="'分支管理（Branch）\n即将推出'" @click="demo('分支管理 forthcoming')">
+    <button class="tbtn" :data-tip="'分支（Branch）\n新建分支，或删除本地 / 远端分支'" :disabled="store.busy || !store.repo" @click="store.branchPrompt = true">
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="9" r="2" /><path d="M6 7v10M18 11c0 4-5 2-10 6" /></svg></span>分支
     </button>
-    <button class="tbtn" :data-tip="'合并分支（Merge）\n即将推出'" @click="demo('合并 forthcoming')">
+    <button class="tbtn" :data-tip="mergeTip" :disabled="store.busy || !store.repo || store.repo.merging || store.repo.rebasing" @click="store.mergePrompt = true">
       <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="12" r="2" /><path d="M6 7v10M8 13c4 0 4-1 8-1" /></svg></span>合并
     </button>
     <button class="tbtn" :data-tip="'贮藏工作区更改（Stash）\n填写描述与选项后收起改动；左侧「贮藏」里可查看或恢复'" :disabled="store.busy || !store.repo" @click="stashClick">
@@ -115,6 +115,12 @@ export default {
       if (!this.store.repo) return "推送（Push）";
       if (!this.store.repo.has_remote) return "推送（Push）\n当前仓库未配置远端";
       return "推送（Push）\n把本地提交上传到远端分支\n若远端已有新提交，会提示先同步再推送";
+    },
+    mergeTip() {
+      if (!this.store.repo) return "合并（Merge）";
+      if (this.store.repo.rebasing) return "合并（Merge）\n变基进行中，请先完成或中止变基";
+      if (this.store.repo.merging) return "合并（Merge）\n合并进行中，请先解决冲突并继续合并";
+      return "根据日志合并（Merge）\n在提交日志里选一个提交合并进当前分支；也可以改用变基";
     },
     branchMatches() {
       const k = this.q.trim().toLowerCase();
@@ -229,7 +235,6 @@ export default {
       if (this.store.busy || !this.store.repo) return;
       this.store.stashPrompt = true;
     },
-    demo(action) { this.toast(action); },
     relDate(raw) { return relativeDate(raw); },
     fileName(p) { const i = p.lastIndexOf("/"); return i < 0 ? p : p.slice(i + 1); },
     onDocMouseDown(e) {

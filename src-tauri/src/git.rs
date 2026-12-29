@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1269,6 +1269,108 @@ pub fn create_branch(name: String, at: String, state: tauri::State<AppState>) ->
     create_branch_in(&repo, &name, &at)
 }
 
+/// 「删除分支」对话框勾选的引用：短名 + 本地/远端
+#[derive(Deserialize)]
+pub struct BranchRef {
+    pub name: String,
+    pub kind: String,
+}
+
+/// 本地用 `branch -d/-D`，远端用 `push <remote> --delete <branch>`；
+/// force 只作用于本地（对应 SourceTree 的「忽略合并状态强行删除」）。
+/// 逐项执行并汇总，部分失败时也如实报告已删除的分支，方便前端刷新后仍能看到真实状态。
+fn delete_branches_in(repo: &Path, refs: &[BranchRef], force: bool) -> Result<String, NetFailure> {
+    if refs.is_empty() {
+        return Err(NetFailure::new("other", "请先选择要删除的分支", ""));
+    }
+    let current = current_branch_name(repo);
+    let mut done: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for r in refs {
+        let name = r.name.trim();
+        if name.is_empty() || name.starts_with('-') || name.contains("..") || name.contains(' ') {
+            errors.push(format!("分支名「{}」不合法", r.name));
+            continue;
+        }
+        match r.kind.as_str() {
+            "local" => {
+                if name == current {
+                    errors.push(format!("不能删除当前所在分支「{name}」，请先切换到其它分支"));
+                    continue;
+                }
+                if run_git(Some(repo), &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_err() {
+                    errors.push(format!("本地分支「{name}」不存在"));
+                    continue;
+                }
+                let flag = if force { "-D" } else { "-d" };
+                match run_git(Some(repo), &["branch", flag, name]) {
+                    Ok(_) => done.push(name.to_string()),
+                    Err(e) => {
+                        let low = e.to_lowercase();
+                        if !force && (low.contains("not fully merged") || low.contains("is not fully merged")) {
+                            errors.push(format!("分支「{name}」尚未完全合并：勾选「忽略合并状态强行删除」可强制删除"));
+                        } else {
+                            errors.push(format!("删除本地分支「{name}」失败：{}", brief_err(&e)));
+                        }
+                    }
+                }
+            }
+            "remote" => {
+                let Some((remote, branch)) = name.split_once('/') else {
+                    errors.push(format!("远端分支「{name}」格式不正确"));
+                    continue;
+                };
+                if remote.is_empty() || branch.is_empty() || remote.starts_with('-') {
+                    errors.push(format!("远端分支「{name}」格式不正确"));
+                    continue;
+                }
+                if run_git(Some(repo), &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{name}")]).is_err() {
+                    errors.push(format!("远端分支「{name}」不存在"));
+                    continue;
+                }
+                let args = vec!["push", remote, "--delete", branch];
+                match run_git_net_raw(Some(repo), &args, NET_TIMEOUT_SECS) {
+                    Ok(_) => {
+                        // push --delete 多数情况会清理远端跟踪引用，这里兜底保证侧栏立即消失
+                        let _ = run_git(Some(repo), &["update-ref", "-d", &format!("refs/remotes/{name}")]);
+                        done.push(name.to_string());
+                    }
+                    Err(f) if f.code == "auth" => {
+                        let prefix = if done.is_empty() { String::new() } else { format!("已删除：{}\n", done.join("、")) };
+                        return Err(NetFailure::new("auth", format!("{prefix}{}", f.message), f.detail));
+                    }
+                    Err(f) => errors.push(format!("删除远端分支「{name}」失败：{}", f.message)),
+                }
+            }
+            _ => errors.push(format!("未知的分支类型：{}", r.kind)),
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(format!("已删除 {} 个分支：{}", done.len(), done.join("、")))
+    } else {
+        let mut lines = Vec::new();
+        if !done.is_empty() { lines.push(format!("已删除：{}", done.join("、"))); }
+        lines.extend(errors);
+        Err(NetFailure::new("other", lines.join("\n"), ""))
+    }
+}
+
+#[tauri::command]
+pub async fn delete_branches(
+    refs: Vec<BranchRef>,
+    force: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<SyncResult, String> {
+    let repo = repo_path(&state)?;
+    let force = force.unwrap_or(false);
+    let outcome = tauri::async_runtime::spawn_blocking(move || delete_branches_in(&repo, &refs, force))
+        .await
+        .map_err(|e| format!("任务执行失败：{e}"))?;
+    Ok(sync_outcome(outcome))
+}
+
 fn create_tag_in(repo: &Path, name: &str, hash: &str, message: &str) -> Result<(), String> {
     let n = validate_tag_name(repo, name)?;
     let m = message.trim();
@@ -2047,6 +2149,148 @@ pub fn save_credential(protocol: String, host: String, username: String, passwor
 pub fn abort_merge(state: tauri::State<AppState>) -> Result<String, String> {
     let repo = repo_path(&state)?;
     run_git(Some(&repo), &["merge", "--abort"])
+}
+
+/// 索引里还有未合并条目（UU/AA 等）；--squash 冲突不会留下 MERGE_HEAD，靠它识别
+fn has_unmerged_paths(repo: &Path) -> bool {
+    run_git(Some(repo), &["ls-files", "-u"])
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 「合并」对话框：把某个分支、标签或提交合并进当前分支。
+/// 与 pull 不同，这里不访问远端，只做本地 git merge；结果沿用 SyncResult 结构，
+/// 方便前端在冲突时直接接上已有的冲突横幅。
+fn merge_branch_in(
+    repo: &Path,
+    source: &str,
+    no_ff: bool,
+    squash: bool,
+    no_commit: bool,
+    include_log: bool,
+) -> SyncResult {
+    let fail = |code: &str, message: &str, detail: &str| {
+        SyncResult::from_failure(NetFailure::new(code, message, detail))
+    };
+    let src = source.trim();
+    if src.is_empty() {
+        return fail("other", "请选择要合并的分支、标签或提交", "");
+    }
+    if is_rebasing(repo) {
+        return fail("in_progress", "变基还在进行中，请先完成或中止变基再合并", "");
+    }
+    if is_merging(repo) {
+        return fail("in_progress", "合并还在进行中，请先解决冲突并继续合并，或中止合并", "");
+    }
+    if is_detached(repo) {
+        return fail("detached", "当前是分离 HEAD 状态，请先切回或新建一个分支再合并", "");
+    }
+    // --squash 自带「不自动提交」语义，且与 --no-ff / --no-commit 互斥
+    let no_ff = no_ff && !squash;
+    let no_commit = no_commit && !squash;
+
+    let mut args: Vec<&str> = vec!["merge"];
+    // 无终端时 git merge 可能尝试打开编辑器；--squash / --no-commit 本就不生成提交
+    if !squash && !no_commit { args.push("--no-edit"); }
+    if no_ff { args.push("--no-ff"); }
+    if squash { args.push("--squash"); }
+    if no_commit { args.push("--no-commit"); }
+    // 「包括被合并提交的信息内容」：在合并提交说明里附上被合并提交的短日志
+    if include_log && !squash { args.push("--log"); }
+    args.push(src);
+
+    let out = match run_git(Some(repo), &args) {
+        Ok(s) => s,
+        Err(e) => {
+            let raw = e.trim().to_string();
+            let low = raw.to_lowercase();
+            if is_merging(repo) || has_unmerged_paths(repo) || low.contains("automatic merge failed") || low.contains("conflict") {
+                let msg = if squash {
+                    "合并出现冲突，请在编辑器中解决冲突并暂存文件，再手动提交（压缩合并不生成合并提交）"
+                } else {
+                    "合并出现冲突，请解决冲突并暂存文件，再点「继续合并」"
+                };
+                return fail("conflict", msg, &raw);
+            }
+            if low.contains("local changes") || low.contains("would be overwritten") || low.contains("untracked working tree files") {
+                return fail("dirty", "工作区有未提交的改动，请先提交或贮藏后再合并", &raw);
+            }
+            if low.contains("not something we can merge") || low.contains("unknown revision") || low.contains("bad revision") || low.contains("not a valid object name") {
+                return fail("not_found", "找不到要合并的分支、标签或提交", &raw);
+            }
+            return fail("other", &format!("合并失败：{}", brief_err(&raw)), &raw);
+        }
+    };
+    if out.to_lowercase().contains("already up to date") {
+        return SyncResult::ok("已经是最新，没有需要合并的提交");
+    }
+    let branch = current_branch_name(repo);
+    let mut msg = format!("已把「{src}」合并到「{branch}」");
+    if squash { msg.push_str("（改动已暂存，需手动提交）"); }
+    else if no_commit { msg.push_str("（改动已放入工作区，需手动提交）"); }
+    SyncResult::ok(msg)
+}
+
+#[tauri::command]
+pub fn merge_branch(
+    source: String,
+    no_ff: Option<bool>,
+    squash: Option<bool>,
+    no_commit: Option<bool>,
+    include_log: Option<bool>,
+    state: tauri::State<AppState>,
+) -> Result<SyncResult, String> {
+    let repo = repo_path(&state)?;
+    Ok(merge_branch_in(
+        &repo,
+        &source,
+        no_ff.unwrap_or(false),
+        squash.unwrap_or(false),
+        no_commit.unwrap_or(false),
+        include_log.unwrap_or(false),
+    ))
+}
+
+/// 「用变基代替合并」：把当前分支的提交重放到来源提交之上（不访问远端）。
+fn rebase_onto_in(repo: &Path, source: &str) -> SyncResult {
+    let fail = |code: &str, message: &str, detail: &str| {
+        SyncResult::from_failure(NetFailure::new(code, message, detail))
+    };
+    let src = source.trim();
+    if src.is_empty() { return fail("other", "请选择要变基到的提交", ""); }
+    if is_rebasing(repo) { return fail("in_progress", "变基还在进行中，请先完成或中止本次变基", ""); }
+    if is_merging(repo) { return fail("in_progress", "合并还在进行中，请先解决冲突并继续合并，或中止合并", ""); }
+    if is_detached(repo) { return fail("detached", "当前是分离 HEAD 状态，请先切回或新建一个分支再变基", ""); }
+
+    match run_git(Some(repo), &["rebase", src]) {
+        Ok(out) => {
+            if out.to_lowercase().contains("up to date") {
+                SyncResult::ok("当前分支已经在来源提交之上，无需变基")
+            } else {
+                SyncResult::ok(format!("已把当前分支变基到「{src}」"))
+            }
+        }
+        Err(e) => {
+            let raw = e.trim().to_string();
+            let low = raw.to_lowercase();
+            if is_rebasing(repo) || has_unmerged_paths(repo) || low.contains("conflict") {
+                return fail("conflict", "变基出现冲突，请解决冲突并暂存文件，再点「继续变基」", &raw);
+            }
+            if low.contains("unstaged changes") || low.contains("uncommitted changes") || low.contains("cannot rebase") || low.contains("would be overwritten") {
+                return fail("dirty", "工作区有未提交的改动，请先提交或贮藏后再变基", &raw);
+            }
+            if low.contains("unknown revision") || low.contains("bad revision") || low.contains("invalid upstream") || low.contains("not a valid object name") {
+                return fail("not_found", "找不到要变基到的提交", &raw);
+            }
+            fail("other", &format!("变基失败：{}", brief_err(&raw)), &raw)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn rebase_onto(source: String, state: tauri::State<AppState>) -> Result<SyncResult, String> {
+    let repo = repo_path(&state)?;
+    Ok(rebase_onto_in(&repo, &source))
 }
 
 #[tauri::command]
@@ -3430,5 +3674,187 @@ mod tests {
         assert!(!all2.cur_line_exists);
         assert!(all2.commits.iter().all(|c| !c.cur_line));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 造一个 main 与 feat 已分叉且 feat 有独立提交的仓库
+    fn merge_fixture(label: &str) -> PathBuf {
+        let dir = temp_repo(label);
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        run_git(Some(&dir), &["checkout", "-b", "feat"]).unwrap();
+        std::fs::write(dir.join("f.txt"), "feat\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "feat x"]).unwrap();
+        checkout_branch_in(&dir, "main").unwrap();
+        dir
+    }
+
+    #[test]
+    fn merge_branch_fast_forwards_and_reports_up_to_date() {
+        let dir = merge_fixture("merge-ff");
+        let r = merge_branch_in(&dir, "feat", false, false, false, false);
+        assert!(r.ok, "实际：{r:?}");
+        assert!(r.message.contains("feat"));
+        assert!(dir.join("f.txt").exists(), "快进合并应带来 feat 的文件");
+        let again = merge_branch_in(&dir, "feat", false, false, false, false);
+        assert!(again.ok && again.message.contains("已经是最新"), "实际：{again:?}");
+        let empty = merge_branch_in(&dir, "  ", false, false, false, false);
+        assert_eq!(empty.code, "other");
+        let missing = merge_branch_in(&dir, "does-not-exist", false, false, false, false);
+        assert_eq!(missing.code, "not_found", "实际：{missing:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_branch_no_ff_creates_merge_commit_and_squash_stages_only() {
+        let dir = merge_fixture("merge-noff");
+        let r = merge_branch_in(&dir, "feat", true, false, false, false);
+        assert!(r.ok, "实际：{r:?}");
+        let parents = run_git(Some(&dir), &["rev-list", "--parents", "-n", "1", "HEAD"]).unwrap();
+        assert_eq!(parents.split_whitespace().count(), 3, "--no-ff 应生成双父合并提交：{parents}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = merge_fixture("merge-squash");
+        let head_before = run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap();
+        let r = merge_branch_in(&dir, "feat", false, true, false, false);
+        assert!(r.ok && r.message.contains("需手动提交"), "实际：{r:?}");
+        assert_eq!(run_git(Some(&dir), &["rev-parse", "HEAD"]).unwrap(), head_before, "--squash 不应移动 HEAD");
+        let staged = run_git(Some(&dir), &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.contains("f.txt"), "压缩合并应把改动放进暂存区：{staged}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_branch_conflict_dirty_and_detached() {
+        let dir = merge_fixture("merge-conflict");
+        std::fs::write(dir.join("f.txt"), "main side\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "main side"]).unwrap();
+        let r = merge_branch_in(&dir, "feat", false, false, false, false);
+        assert_eq!(r.code, "conflict", "实际：{r:?}");
+        assert!(is_merging(&dir), "冲突后应留下 MERGE_HEAD");
+        assert!(r.message.contains("继续合并"));
+        run_git(Some(&dir), &["merge", "--abort"]).unwrap();
+        // 未提交改动与待合并分支冲突时应报 dirty
+        std::fs::write(dir.join("f.txt"), "dirty worktree\n").unwrap();
+        let r2 = merge_branch_in(&dir, "feat", false, false, false, false);
+        assert_eq!(r2.code, "dirty", "实际：{r2:?}");
+        run_git(Some(&dir), &["checkout", "--", "f.txt"]).unwrap();
+        run_git(Some(&dir), &["checkout", "--detach"]).unwrap();
+        let r3 = merge_branch_in(&dir, "feat", false, false, false, false);
+        assert_eq!(r3.code, "detached", "实际：{r3:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_log_lists_merged_commits_in_message() {
+        let dir = merge_fixture("merge-log");
+        checkout_branch_in(&dir, "feat").unwrap();
+        std::fs::write(dir.join("g.txt"), "more\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "feat y"]).unwrap();
+        checkout_branch_in(&dir, "main").unwrap();
+        std::fs::write(dir.join("m.txt"), "main\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "main y"]).unwrap();
+        let r = merge_branch_in(&dir, "feat", true, false, false, true);
+        assert!(r.ok, "实际：{r:?}");
+        let msg = run_git(Some(&dir), &["log", "-1", "--pretty=%B"]).unwrap();
+        assert!(msg.contains("feat y"), "--log 应把被合并提交写进合并说明：{msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebase_onto_rewrites_branch_and_classifies_conflict() {
+        let dir = merge_fixture("rebase-ok");
+        std::fs::write(dir.join("m.txt"), "main\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "main y"]).unwrap();
+        checkout_branch_in(&dir, "feat").unwrap();
+        let before = run_git(Some(&dir), &["rev-parse", "feat"]).unwrap();
+        let r = rebase_onto_in(&dir, "main");
+        assert!(r.ok, "实际：{r:?}");
+        assert_ne!(run_git(Some(&dir), &["rev-parse", "feat"]).unwrap(), before, "变基应重写 feat 的提交");
+        let log = run_git(Some(&dir), &["log", "--oneline", "-3"]).unwrap();
+        assert!(log.contains("feat x") && log.contains("main y"), "实际：{log}");
+        let again = rebase_onto_in(&dir, "main");
+        assert!(again.ok && again.message.contains("无需变基"), "实际：{again:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = merge_fixture("rebase-conflict");
+        std::fs::write(dir.join("f.txt"), "main side\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "main side"]).unwrap();
+        checkout_branch_in(&dir, "feat").unwrap();
+        let r = rebase_onto_in(&dir, "main");
+        assert_eq!(r.code, "conflict", "实际：{r:?}");
+        assert!(is_rebasing(&dir), "冲突后应留下变基状态");
+        assert!(r.message.contains("继续变基"));
+        run_git(Some(&dir), &["rebase", "--abort"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn local_ref(name: &str) -> Vec<BranchRef> {
+        vec![BranchRef { name: name.to_string(), kind: "local".to_string() }]
+    }
+
+    #[test]
+    fn delete_branches_local_merged_unmerged_and_current() {
+        let dir = temp_repo("delbranch");
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        run_git(Some(&dir), &["clean", "-qfd"]).unwrap();
+        run_git(Some(&dir), &["branch", "merged", "HEAD"]).unwrap();
+        run_git(Some(&dir), &["checkout", "-qb", "unmerged"]).unwrap();
+        std::fs::write(dir.join("u.txt"), "u\n").unwrap();
+        run_git(Some(&dir), &["add", "."]).unwrap();
+        run_git(Some(&dir), &["commit", "-m", "unmerged work"]).unwrap();
+        checkout_branch_in(&dir, "main").unwrap();
+
+        let r = delete_branches_in(&dir, &local_ref("merged"), false);
+        assert!(r.is_ok(), "实际：{r:?}");
+        assert!(r.unwrap().contains("merged"));
+        assert!(!run_git(Some(&dir), &["branch", "--list", "merged"]).unwrap().contains("merged"));
+
+        let err = delete_branches_in(&dir, &local_ref("unmerged"), false).unwrap_err();
+        assert!(err.message.contains("强行删除"), "{err:?}");
+        assert!(run_git(Some(&dir), &["branch", "--list", "unmerged"]).unwrap().contains("unmerged"));
+        assert!(delete_branches_in(&dir, &local_ref("unmerged"), true).is_ok());
+        assert!(!run_git(Some(&dir), &["branch", "--list", "unmerged"]).unwrap().contains("unmerged"));
+
+        let cur = delete_branches_in(&dir, &local_ref("main"), true).unwrap_err();
+        assert!(cur.message.contains("当前所在分支"), "{cur:?}");
+        assert!(delete_branches_in(&dir, &[], false).unwrap_err().message.contains("请先选择"));
+        assert!(delete_branches_in(&dir, &local_ref("nope"), false).unwrap_err().message.contains("不存在"));
+        let bad = delete_branches_in(&dir, &local_ref("--oops"), false).unwrap_err();
+        assert!(bad.message.contains("不合法"), "{bad:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_branches_remote_pushes_delete_and_clears_tracking_ref() {
+        let dir = temp_repo("delremote");
+        run_git(Some(&dir), &["reset", "--hard"]).unwrap();
+        run_git(Some(&dir), &["clean", "-qfd"]).unwrap();
+        let bare = std::env::temp_dir().join(format!("gitdesk-test-{}-delremote.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        std::fs::create_dir_all(&bare).unwrap();
+        run_git(Some(&bare), &["init", "-q", "--bare"]).unwrap();
+        run_git(Some(&dir), &["remote", "add", "origin", bare.to_str().unwrap()]).unwrap();
+        run_git(Some(&dir), &["push", "-q", "origin", "main"]).unwrap();
+        run_git(Some(&dir), &["branch", "feat"]).unwrap();
+        run_git(Some(&dir), &["push", "-q", "origin", "feat"]).unwrap();
+        run_git(Some(&dir), &["fetch", "-q", "origin"]).unwrap();
+        assert!(run_git(Some(&dir), &["show-ref", "--verify", "--quiet", "refs/remotes/origin/feat"]).is_ok());
+
+        let refs = vec![BranchRef { name: "origin/feat".to_string(), kind: "remote".to_string() }];
+        let r = delete_branches_in(&dir, &refs, false);
+        assert!(r.is_ok(), "实际：{r:?}");
+        assert!(run_git(Some(&dir), &["show-ref", "--verify", "--quiet", "refs/remotes/origin/feat"]).is_err(),
+                "远端跟踪引用应同步清除");
+        assert!(run_git(Some(&bare), &["branch", "--list", "feat"]).unwrap().trim().is_empty(),
+                "远端服务器上的 feat 应被删除");
+        let bad = delete_branches_in(&dir, &[BranchRef { name: "--oops".into(), kind: "remote".into() }], false).unwrap_err();
+        assert!(bad.message.contains("不合法"), "{bad:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bare);
     }
 }
