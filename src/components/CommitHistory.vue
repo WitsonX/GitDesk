@@ -29,12 +29,12 @@
           <path v-if="graph.commits.length" :d="uncommittedEdge" fill="none" stroke="#9aa1ad" stroke-width="2" />
           <circle :cx="laneX(0)" :cy="rowH / 2" r="5" fill="var(--panel)" stroke="#9aa1ad" stroke-width="2" />
           <path v-for="(e, i) in graph.edges" :key="'e' + i" :d="edgePath(e)" fill="none" :stroke="e.color" stroke-width="2" />
-          <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="(c.row + 1) * rowH + rowH / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" :opacity="c.remoteOnly ? 0.85 : 1" />
+          <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="(c.row + 1) * rowH + rowH / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" :opacity="c.remoteOnly ? 0.5 : 1" />
         </svg>
       </div>
       <div class="commits">
         <div class="crow uncommitted" :class="{ selected: !store.selectedCommit }" @click="clearCommit">
-          <span class="cmsg">未提交的更改<span class="badge amber" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span><span v-else class="badge none">无变更</span></span>
+          <span class="cmsg">未提交的更改<span class="badge chg" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span><span v-else class="badge none">无变更</span></span>
         </div>
         <div class="crow" v-for="(c, i) in graph.commits" :key="c.hash" :class="{ selected: c.hash === store.selectedCommit, 'head-off': i > 0 && isHeadCommit(c), 'remote-only': c.remoteOnly }" @click="selectCommit(c.hash)" @dblclick="requestCheckout(c)" @contextmenu.prevent.stop="openCommitMenu(c, $event)">
           <span class="cmsg">

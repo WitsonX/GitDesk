@@ -1,7 +1,7 @@
 import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { splitStatus } from "./gitutil.js";
+import { splitStatus, normEntry } from "./gitutil.js";
 import { recentRepos, rememberRepo, removeRecent } from "./recent.js";
 import { loadGroups, saveGroups, newId } from "./repogroups.js";
 import { loadFolders, saveFolders } from "./repofolders.js";
@@ -39,6 +39,9 @@ function readHistoryFilter() {
 
 export const store = reactive({
   repo: null,
+  // 正在切换的目标仓库路径：点击切换时立即置为乐观值，让侧栏先高亮、右侧先显示加载动画，
+  // open_repo 真正返回后再清空。内网盘上切换要 1 秒左右，靠它避免「点了没反应」的卡顿感。
+  pendingRepo: null,
   repos: recentRepos(),
   groups: groupState.groups,
   membership: groupState.membership,
@@ -121,12 +124,13 @@ export async function setHistoryFilter(patch) {
   await refreshLog();
 }
 
-const LOG_PAGE = 200;
+const LOG_PAGE = 200; // 滚动翻页每次加载的条数
+const FIRST_PAGE = 50; // 首屏/切换仓库首次加载的条数，内网盘上首屏更快
 let logGen = 0;
 
-function fetchLogPage(skip) {
-  return invoke("repo_log", {
-    limit: LOG_PAGE,
+async function fetchLogPage(skip, limit = LOG_PAGE) {
+  const page = await invoke("repo_log", {
+    limit,
     skip,
     scope: scopeForRepo(),
     showRemotes: store.historyFilter.showRemotes,
@@ -134,6 +138,8 @@ function fetchLogPage(skip) {
     file: store.historyFilter.file || null,
     hashes: store.historyFilter.hashes || null,
   });
+  // 返回条数达到请求上限，说明大概率还有更多历史；用当次 limit 判断，首屏 50 / 翻页 200 都能正确处理。
+  return { ...page, hasMore: page.commits.length >= limit };
 }
 
 /** 「根据日志合并」弹窗独立取一页提交，不影响主界面的历史筛选 */
@@ -154,10 +160,10 @@ export async function refreshLog() {
   const gen = ++logGen;
   store.commitsLoading = false;
   try {
-    const page = await fetchLogPage(0);
+    const page = await fetchLogPage(0, FIRST_PAGE);
     if (gen !== logGen) return;
     store.commits = page.commits;
-    store.commitsHasMore = page.commits.length >= LOG_PAGE;
+    store.commitsHasMore = page.hasMore;
     store.commitsCurLine = (store.historyFilter.file || store.historyFilter.hashes) ? false : page.curLineExists;
   } catch (e) { if (gen === logGen) fail(e); }
 }
@@ -167,10 +173,10 @@ export async function loadMoreCommits() {
   const gen = logGen;
   store.commitsLoading = true;
   try {
-    const page = await fetchLogPage(store.commits.length);
+    const page = await fetchLogPage(store.commits.length, LOG_PAGE);
     if (gen !== logGen) return;
     store.commits = [...store.commits, ...page.commits];
-    store.commitsHasMore = page.commits.length >= LOG_PAGE;
+    store.commitsHasMore = page.hasMore;
     store.commitsCurLine = (store.historyFilter.file || store.historyFilter.hashes) ? false : page.curLineExists;
   } catch (e) { if (gen === logGen) fail(e); }
   finally { if (gen === logGen) store.commitsLoading = false; }
@@ -189,17 +195,17 @@ export async function revealCommit(hash) {
   try {
     store.historyFilter = { ...store.historyFilter, file: null, hashes: null, scope: "all", showRemotes: true };
     saveHistoryFilter();
-    const first = await fetchLogPage(0);
+    const first = await fetchLogPage(0, LOG_PAGE);
     if (gen !== logGen) return false;
     let commits = first.commits.slice();
     store.commitsCurLine = first.curLineExists;
-    let hasMore = commits.length >= LOG_PAGE;
+    let hasMore = first.hasMore;
     let guard = 0;
     while (!commits.some((c) => c.hash === hash) && hasMore && guard < 25) {
-      const page = await fetchLogPage(commits.length);
+      const page = await fetchLogPage(commits.length, LOG_PAGE);
       if (gen !== logGen) return false;
       commits = commits.concat(page.commits);
-      hasMore = page.commits.length >= LOG_PAGE;
+      hasMore = page.hasMore;
       guard++;
     }
     store.commits = commits;
@@ -268,7 +274,7 @@ function cacheRepo(path, data) {
 
 function applyCachedRepo(path) {
   const cached = repoCache.get(normPath(path));
-  if (!cached) return;
+  if (!cached) return false;
   store.entries = cached.entries;
   store.commits = cached.commits;
   store.commitsHasMore = cached.commitsHasMore;
@@ -276,6 +282,7 @@ function applyCachedRepo(path) {
   store.branches = cached.branches;
   store.tags = cached.tags;
   store.stashes = cached.stashes;
+  return true;
 }
 
 export async function openRepo(path) {
@@ -283,6 +290,7 @@ export async function openRepo(path) {
   let ok = false;
   try {
     store.busy = true;
+    store.pendingRepo = path;
     const opened = await invoke("open_repo", { path });
     // 快速连点不同仓库时，只接受最后一次切换，避免旧请求覆盖新仓库。
     if (gen !== openGen) return false;
@@ -306,15 +314,21 @@ export async function openRepo(path) {
     clearCommit();
     clearStash();
     // 最近打开过的仓库先展示会话内缓存，再把最新状态静默刷新到界面。
-    applyCachedRepo(summary.path);
+    const hadCache = applyCachedRepo(summary.path);
+    if (hadCache) {
+      // 有缓存则内容已立即可见，立刻撤遮罩。
+      store.pendingRepo = null;
+    }
+    // 无缓存时遮罩先留着，等 refreshAll 里首屏日志真正落地后再撤，避免先闪一块空白。
     // open_repo 已同时返回摘要和状态，避免再执行一次耗时的 git status。
-    await refreshAll({ refreshRepo: false, initialEntries: opened.entries });
+    await refreshAll({ refreshRepo: false, initialEntries: opened.entries, clearPending: !hadCache });
     if (gen !== openGen) return false;
     ok = true;
     return true;
   } catch (e) { if (gen === openGen) fail(e); return false; } finally {
     if (gen === openGen) {
       store.busy = false;
+      store.pendingRepo = null;
       if (ok && store.repo) scheduleAutoFetch(store.repo.path);
       else if (!ok) clearTimeout(autoFetchTimer);
     }
@@ -469,7 +483,7 @@ export async function refreshSummary(expectedPath = null) {
 
 export async function refreshStatus() {
   try {
-    const entries = await invoke("repo_status");
+    const entries = (await invoke("repo_status")).map(normEntry);
     store.entries = entries;
     if (store.repo) {
       const cached = repoCache.get(normPath(store.repo.path));
@@ -480,7 +494,7 @@ export async function refreshStatus() {
 
 let refreshGen = 0;
 
-export async function refreshAll({ refreshRepo = true, initialEntries = null } = {}) {
+export async function refreshAll({ refreshRepo = true, initialEntries = null, clearPending = false } = {}) {
   if (!store.repo) return;
   const gen = ++refreshGen;
   const repoPath = store.repo.path;
@@ -499,7 +513,7 @@ export async function refreshAll({ refreshRepo = true, initialEntries = null } =
     store.branches = branchesResult.value;
     // 分支列表就绪后再校验历史筛选范围，避免沿用上一个仓库的分支状态；
     // 状态、标签和贮藏继续在后台并行读取，不阻塞历史开始加载。
-    const pageTask = track(fetchLogPage(0));
+    const pageTask = track(fetchLogPage(0, FIRST_PAGE));
     const [entriesResult, pageResult, tagsResult, stashesResult] = await Promise.all([
       entriesTask,
       pageTask,
@@ -510,17 +524,19 @@ export async function refreshAll({ refreshRepo = true, initialEntries = null } =
       if (result.error) throw result.error;
     }
     if (!isCurrent()) return;
-    const entries = entriesResult.value;
+    const entries = (entriesResult.value || []).map(normEntry);
     const page = pageResult.value;
     const tags = tagsResult.value;
     const stashes = stashesResult.value;
     store.entries = entries;
     store.commits = page.commits;
-    store.commitsHasMore = page.commits.length >= LOG_PAGE;
+    store.commitsHasMore = page.hasMore;
     store.commitsCurLine = page.curLineExists;
     store.commitsLoading = false;
     store.tags = tags;
     store.stashes = stashes;
+    // 无缓存首次打开时，首屏日志已落地，此刻撤掉加载遮罩。
+    if (clearPending) store.pendingRepo = null;
     cacheRepo(repoPath, {
       entries,
       commits: store.commits,

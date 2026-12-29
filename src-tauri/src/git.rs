@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,9 @@ const CLONE_TIMEOUT_SECS: u64 = 300;
 pub struct AppState {
     pub repo: Mutex<Option<PathBuf>>,
     pub open_seq: AtomicU64,
+    // 提交历史的「当前分支线」装饰数据缓存：翻页/二次切换时复用，避免重复 spawn 多次 git。
+    // 用 Arc 包裹以便 clone 进 spawn_blocking 闭包（State 的引用不是 'static，无法直接移入）。
+    pub log_deco: Arc<Mutex<Option<LogDecoCache>>>,
 }
 
 impl AppState {
@@ -19,8 +22,20 @@ impl AppState {
         Self {
             repo: Mutex::new(None),
             open_seq: AtomicU64::new(0),
+            log_deco: Arc::new(Mutex::new(None)),
         }
     }
+}
+
+/// 提交历史装饰信息缓存（当前分支线成员集合与是否在当前筛选范围内）。
+/// 这些数据与 skip 无关、只随 HEAD/引用变化，翻页期间完全稳定。
+pub(crate) struct LogDecoCache {
+    head: String,
+    scope: String,
+    show_remotes: bool,
+    order: String,
+    cur: HashSet<String>,
+    cur_line_exists: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -409,6 +424,15 @@ struct StatusInfo {
     raw: String,
 }
 
+/// git status --porcelain=v2 用 '.' 表示该侧无改动（例如未暂存修改是 ".M"），
+/// 前端统一按空格判断暂存/未暂存，这里转换掉，避免把 '.' 误当成已暂存。
+fn norm_xy(c: Option<char>) -> char {
+    match c {
+        None | Some('.') => ' ',
+        Some(ch) => ch,
+    }
+}
+
 fn parse_status_info(out: String) -> StatusInfo {
     let mut entries = Vec::new();
     let mut branch = String::new();
@@ -439,8 +463,8 @@ fn parse_status_info(out: String) -> StatusInfo {
                 let mut chars = xy.chars();
                 entries.push(FileEntry {
                     path: path.trim_matches('"').to_string(),
-                    x: chars.next().unwrap_or(' '),
-                    y: chars.next().unwrap_or(' '),
+                    x: norm_xy(chars.next()),
+                    y: norm_xy(chars.next()),
                 });
             }
         } else if line.starts_with("u ") {
@@ -451,8 +475,8 @@ fn parse_status_info(out: String) -> StatusInfo {
                 let mut chars = xy.chars();
                 entries.push(FileEntry {
                     path: path.trim_matches('"').to_string(),
-                    x: chars.next().unwrap_or(' '),
-                    y: chars.next().unwrap_or(' '),
+                    x: norm_xy(chars.next()),
+                    y: norm_xy(chars.next()),
                 });
             }
         }
@@ -675,12 +699,37 @@ fn cur_line(repo: &Path, scope: &str, show_remotes: bool, order: &str) -> Result
     Ok((cur, in_scope))
 }
 
-#[cfg(test)]
-fn read_log_from(repo: &Path, skip: u32, limit: u32, scope: &str, show_remotes: bool, order: &str) -> Result<LogPage, String> {
-    read_log_filtered(repo, skip, limit, scope, show_remotes, order, None, None)
+/// 带缓存的当前分支线计算：翻页/二次切换时，只要 HEAD 与筛选参数不变就复用上次结果，
+/// 省掉 cur_line 内部的 4~5 次 git 进程（内网盘上每次进程启动要几百毫秒）。
+fn cur_line_cached(repo: &Path, scope: &str, show_remotes: bool, order: &str, log_deco: &Arc<Mutex<Option<LogDecoCache>>>) -> Result<(HashSet<String>, bool), String> {
+    let head = run_git(Some(repo), &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
+    {
+        let cache = log_deco.lock().unwrap();
+        if let Some(c) = cache.as_ref() {
+            if c.head == head && c.scope == scope && c.show_remotes == show_remotes && c.order == order {
+                return Ok((c.cur.clone(), c.cur_line_exists));
+            }
+        }
+    }
+    let (cur, cur_line_exists) = cur_line(repo, scope, show_remotes, order)?;
+    *log_deco.lock().unwrap() = Some(LogDecoCache {
+        head,
+        scope: scope.to_string(),
+        show_remotes,
+        order: order.to_string(),
+        cur: cur.clone(),
+        cur_line_exists,
+    });
+    Ok((cur, cur_line_exists))
 }
 
-fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, show_remotes: bool, order: &str, file: Option<&'a str>, hashes: Option<&'a [String]>) -> Result<LogPage, String> {
+#[cfg(test)]
+fn read_log_from(repo: &Path, skip: u32, limit: u32, scope: &str, show_remotes: bool, order: &str) -> Result<LogPage, String> {
+    let state = AppState::new();
+    read_log_filtered(repo, skip, limit, scope, show_remotes, order, None, None, &state.log_deco)
+}
+
+fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, show_remotes: bool, order: &str, file: Option<&'a str>, hashes: Option<&'a [String]>, log_deco: &Arc<Mutex<Option<LogDecoCache>>>) -> Result<LogPage, String> {
     let n = limit.to_string();
     let sk = skip.to_string();
     let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
@@ -729,7 +778,7 @@ fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, sho
     let (cur, cur_line_exists) = if file.is_some() || use_hashes {
         (HashSet::new(), false)
     } else {
-        cur_line(repo, scope, show_remotes, order).unwrap_or_default()
+        cur_line_cached(repo, scope, show_remotes, order, log_deco).unwrap_or_default()
     };
     let mut commits = Vec::new();
     for line in out.lines() {
@@ -781,8 +830,9 @@ pub async fn repo_log(
     let scope = scope.unwrap_or_else(|| "all".to_string());
     let show_remotes = show_remotes.unwrap_or(true);
     let order = order.unwrap_or_else(|| "topo".to_string());
+    let log_deco = Arc::clone(&state.log_deco);
     tauri::async_runtime::spawn_blocking(move || {
-        read_log_filtered(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order, file.as_deref(), hashes.as_deref())
+        read_log_filtered(&repo, skip.unwrap_or(0), limit, &scope, show_remotes, &order, file.as_deref(), hashes.as_deref(), &log_deco)
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
@@ -3225,8 +3275,22 @@ mod tests {
         assert_eq!((info.ahead, info.behind), (2, 1));
         assert_eq!(info.entries.len(), 2);
         assert_eq!(info.entries[0].path, "new name.txt");
-        assert_eq!((info.entries[0].x, info.entries[0].y), ('R', '.'));
+        assert_eq!((info.entries[0].x, info.entries[0].y), ('R', ' '), "porcelain v2 的 '.' 应归一成空格");
         assert_eq!(info.entries[1].path, "folder/new file.txt");
+    }
+
+    #[test]
+    fn status_v2_dot_means_unmodified_side() {
+        // 未暂存修改是 ".M"、已暂存是 "M."，归一后分别是 (' ', 'M') 与 ('M', ' ')
+        let out = "1 .M N... 100644 100644 100644 a b work.txt\n1 M. N... 100644 100644 100644 a b staged.txt\n1 MM N... 100644 100644 100644 a b both.txt\n";
+        let info = parse_status_info(out.to_string());
+        let get = |p: &str| {
+            let e = info.entries.iter().find(|e| e.path == p).unwrap();
+            (e.x, e.y)
+        };
+        assert_eq!(get("work.txt"), (' ', 'M'));
+        assert_eq!(get("staged.txt"), ('M', ' '));
+        assert_eq!(get("both.txt"), ('M', 'M'));
     }
 
     #[test]
@@ -3683,19 +3747,20 @@ mod tests {
         std::fs::write(dir.join("only-b.txt"), "b\n").unwrap();
         run_git(Some(&dir), &["add", "."]).unwrap();
         run_git(Some(&dir), &["commit", "-m", "touch only-b"]).unwrap();
-        let page = read_log_filtered(&dir, 0, 50, "all", true, "topo", Some("only-a.txt"), None).unwrap();
+        let log_deco = Arc::new(Mutex::new(None));
+        let page = read_log_filtered(&dir, 0, 50, "all", true, "topo", Some("only-a.txt"), None, &log_deco).unwrap();
         assert_eq!(page.commits.len(), 1, "文件过滤只返回改动过该文件的提交");
         assert_eq!(page.commits[0].subject, "touch only-a");
         assert!(!page.cur_line_exists);
-        let remote = read_log_filtered(&dir, 0, 50, "all", true, "topo", None, None).unwrap();
+        let remote = read_log_filtered(&dir, 0, 50, "all", true, "topo", None, None, &log_deco).unwrap();
         let full_hash = remote.commits[0].hash.clone();
         run_git(Some(&dir), &["update-ref", "refs/remotes/origin/feat", &full_hash]).unwrap();
-        let rp = read_log_filtered(&dir, 0, 50, "remote:origin/feat", true, "topo", None, None).unwrap();
+        let rp = read_log_filtered(&dir, 0, 50, "remote:origin/feat", true, "topo", None, None, &log_deco).unwrap();
         assert_eq!(rp.commits.len(), 3);
-        assert!(read_log_filtered(&dir, 0, 50, "remote:origin/nope", true, "topo", None, None).is_err());
-        assert!(read_log_filtered(&dir, 0, 50, "all", true, "topo", Some(":bad"), None).is_err());
+        assert!(read_log_filtered(&dir, 0, 50, "remote:origin/nope", true, "topo", None, None, &log_deco).is_err());
+        assert!(read_log_filtered(&dir, 0, 50, "all", true, "topo", Some(":bad"), None, &log_deco).is_err());
         let hs: Vec<String> = remote.commits.iter().take(2).map(|c| c.hash.clone()).collect();
-        let set_p = read_log_filtered(&dir, 0, 50, "all", true, "topo", None, Some(&hs)).unwrap();
+        let set_p = read_log_filtered(&dir, 0, 50, "all", true, "topo", None, Some(&hs), &log_deco).unwrap();
         assert_eq!(set_p.commits.len(), 2, "指定哈希集合时只返回这几个提交");
         let short_a = &hs[1][..7];
         let short_b = &hs[0][..7];

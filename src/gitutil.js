@@ -25,18 +25,30 @@ export function splitStatus(entries) {
   const unstaged = [];
   const untracked = [];
   for (const e of entries) {
-    if (e.x === "?" && e.y === "?") {
+    const x = normXY(e.x), y = normXY(e.y);
+    if (x === "?" && y === "?") {
       untracked.push(e);
       continue;
     }
-    if (e.x !== " " && e.x !== "?") staged.push(e);
-    if (e.y !== " " && e.y !== "?") unstaged.push(e);
+    if (x !== " ") staged.push(e);
+    if (y !== " ") unstaged.push(e);
   }
   return { staged, unstaged, untracked };
 }
 
+// git status --porcelain=v2 用 "." 表示该侧无改动（如未暂存的修改是 ".M"），
+// 而前端统一按空格 " " 判断，这里统一转换，避免把 "." 误当成已暂存。
+export function normXY(c) { return !c || c === "." ? " " : c; }
+
+export function normEntry(e) {
+  if (!e) return e;
+  const x = normXY(e.x), y = normXY(e.y);
+  return x === e.x && y === e.y ? e : { ...e, x, y };
+}
+
 export function statusLabel(e) {
-  const c = e.x !== " " && e.x !== "?" ? e.x : e.y;
+  const x = normXY(e.x), y = normXY(e.y);
+  const c = x !== " " && x !== "?" ? x : y;
   return { M: "M", A: "A", D: "D", R: "R", C: "C", U: "U", "?": "?" }[c] || c;
 }
 

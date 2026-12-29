@@ -76,7 +76,7 @@
             </span>
             <svg v-else-if="store.display.icon" class="repo-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
             <span class="rname" :style="colorStyle(row.colorKey || row.key)">{{ row.name }}</span>
-            <span v-if="store.display.branch" class="rbtxt">{{ isActive(row.r) ? store.repo.branch : row.r.branch }}</span>
+            <span v-if="store.display.branch" class="rbtxt">{{ branchLabel(row.r) }}</span>
             <span class="rnum" v-if="hasNum(row.r) || store.display.repoEditor">
               <button type="button" v-if="store.display.repoEditor" class="ed-open" aria-label="在编辑器中打开仓库" @pointerdown.stop @mousedown.stop @click.stop="openInEditor(row.r.path)" @mouseenter="showTip($event, editorTipText())" @mouseleave="tip = null">
                 <svg width="15" height="15" viewBox="122 128 780 780" fill="currentColor" aria-hidden="true"><path d="M815.5 845.836h-607c-39.701 0-72-32.299-72-72v-512c0-39.701 32.299-72 72-72h607c39.701 0 72 32.299 72 72v512c0 39.701-32.299 72-72 72z m-607-608c-13.234 0-24 10.766-24 24v512c0 13.233 10.766 24 24 24h607c13.233 0 24-10.767 24-24v-512c0-13.234-10.767-24-24-24h-607z" /><path d="M333.785 529.334l58.638 78.185c7.62 10.16 5.561 24.574-4.599 32.194-10.16 7.62-24.574 5.561-32.194-4.599l-68.986-91.982a22.973 22.973 0 0 1 0-27.595l68.986-91.982c7.62-10.16 22.034-12.219 32.194-4.599s12.219 22.034 4.599 32.194l-58.638 78.184z m297.791 78.184c-7.62 10.16-5.561 24.574 4.599 32.194 10.16 7.62 24.574 5.561 32.194-4.599l68.986-91.982a22.973 22.973 0 0 0 0-27.595l-68.986-91.982c-7.62-10.16-22.034-12.219-32.194-4.599s-12.219 22.034-4.599 32.194l58.638 78.185-58.638 78.184z m-120.128 18.788c-2.529 12.446-14.668 20.485-27.114 17.956-12.446-2.529-20.485-14.668-17.956-27.114 0.056-0.275 0.117-0.549 0.183-0.822l45.991-206.959c2.529-12.446 14.668-20.485 27.114-17.956 12.446 2.529 20.485 14.668 17.956 27.114-0.056 0.275-0.117 0.549-0.183 0.822l-45.991 206.959z" /></svg>
@@ -349,7 +349,17 @@ export default {
     },
   },
   methods: {
-    isActive(r) { return sameRepoPath(this.store.repo && this.store.repo.path, r.path); },
+    isActive(r) {
+      // 切换中优先高亮目标仓库（pendingRepo），切换完成回落到 store.repo。
+      const p = this.store.pendingRepo || (this.store.repo && this.store.repo.path);
+      return sameRepoPath(p, r.path);
+    },
+    branchLabel(r) {
+      // 切换中（pendingRepo 尚未落地）store.repo 仍是旧仓库，其 branch 会张冠李戴；
+      // 此时直接用侧边栏自己读到的 r.branch 才是目标仓库的真实分支名。
+      if (this.store.pendingRepo && sameRepoPath(this.store.pendingRepo, r.path)) return r.branch;
+      return this.isActive(r) ? this.store.repo.branch : r.branch;
+    },
     repoInfoFor(p) {
       const r = this.store.repos.find((x) => x.path === p);
       if (r) return { path: p, name: this.store.aliases[p] || r.name, base: r.name, branch: r.branch || "" };
@@ -584,17 +594,17 @@ export default {
     changesFor(r) {
       const b = this.store.badges[r.path];
       if (b) return b.changes || 0;
-      return this.isActive(r) ? (this.store.repo.changes || 0) : 0;
+      return this.isActive(r) && this.store.repo ? (this.store.repo.changes || 0) : 0;
     },
     aheadFor(r) {
       const b = this.store.badges[r.path];
       if (b) return b.ahead || 0;
-      return this.isActive(r) ? (this.store.repo.ahead || 0) : 0;
+      return this.isActive(r) && this.store.repo ? (this.store.repo.ahead || 0) : 0;
     },
     behindFor(r) {
       const b = this.store.badges[r.path];
       if (b) return b.behind || 0;
-      return this.isActive(r) ? (this.store.repo.behind || 0) : 0;
+      return this.isActive(r) && this.store.repo ? (this.store.repo.behind || 0) : 0;
     },
     showTip(e, text, forceBelow = false) {
       const rect = e.currentTarget.getBoundingClientRect();

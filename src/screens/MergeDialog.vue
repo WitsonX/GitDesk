@@ -61,7 +61,7 @@
               <div class="ml-graph" :style="{ width: graphWidth + 'px' }">
                 <svg :width="graphWidth" :height="svgHeight" :viewBox="'0 0 ' + graphWidth + ' ' + svgHeight">
                   <path v-for="(e, i) in graph.edges" :key="'e' + i" :d="edgePath(e)" fill="none" :stroke="e.color" stroke-width="2" />
-                  <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="c.row * ROW_H + ROW_H / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" :opacity="c.remoteOnly ? .85 : 1" />
+                  <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="c.row * ROW_H + ROW_H / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" :opacity="c.remoteOnly ? .5 : 1" />
                 </svg>
               </div>
               <div class="ml-rows">

@@ -55,6 +55,8 @@ button { font-family: inherit; }
 .badge.tag { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
 .badge.ahead { background: #e0edff; color: #1d4ed8; border-color: #bfdbfe; }
 .badge.behind { background: #ffedd5; color: #c2410c; border-color: #fed7aa; }
+/* 未提交变更数：与侧边栏 chg-badge 统一的深灰实心胶囊 */
+.badge.chg { background: #4b5563; color: #fff; border-color: #4b5563; border-radius: 999px; font-weight: 600; }
 .field { margin-bottom: 14px; }
 .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; }
 .field label .req { color: var(--red); }

@@ -9,7 +9,7 @@
       <div class="ex-body">
         <textarea ref="input" class="ex-textarea" :value="text" placeholder="每行一条规则，例如：&#10;package.json&#10;*.local&#10;dist/" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off"
                   @input="onInput"></textarea>
-        <p class="ex-hint">普通文字按“路径包含”匹配；含 * 或 ? 时按通配规则（* 可跨目录，末尾 / 表示整个目录；不含 / 的通配规则对任意层级文件名生效）。不分大小写，只影响未暂存区列表的显示，不影响「全部暂存」和规则按钮，也不影响 Git 拉取与更新。已暂存列表始终完整显示。所有仓库共用这一份排除清单。</p>
+        <p class="ex-hint">每行一条规则，例如 package.json、*.local、dist/。普通文字按“路径包含”匹配；含 * 或 ? 时按通配规则（* 可跨目录，末尾 / 表示整个目录；不含 / 的通配规则对任意层级文件名生效）。不分大小写，只影响未暂存区列表的显示，不影响「全部暂存」和规则按钮，也不影响 Git 拉取与更新。已暂存列表始终完整显示。所有仓库共用这一份排除清单。</p>
 
         <div v-if="hiddenFiles.length" class="ex-hidden">
           <div class="ex-hidden-head" @click="showHidden = !showHidden">

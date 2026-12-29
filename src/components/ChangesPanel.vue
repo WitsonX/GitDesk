@@ -27,7 +27,7 @@
         <div class="splitter h" :class="{ active: dragging }" @mousedown.prevent="startSplit"></div>
         <div class="fpane second">
           <div class="split-head sub">
-            <input type="checkbox" :checked="stagedRows.length > 0" @click.stop.prevent="toggleMany(stagedRows)" />
+            <input :key="(stagedRows.length > 0) ? 'on' : 'off'" type="checkbox" :checked="stagedRows.length > 0" @click.stop.prevent="toggleMany(stagedRows)" />
             <span class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
           </div>
           <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" emptyText="没有已暂存文件"
@@ -39,7 +39,7 @@
     <div v-else class="filelists fluid" ref="fluidList" @scroll="onFluidScroll">
       <template v-if="stageView === 'fluid'">
         <div class="split-head sticky" ref="fluidBar">
-          <input type="checkbox" :checked="fluidOnStaged && stagedRows.length > 0" @click.stop.prevent="toggleFluid" />
+          <input :key="(fluidOnStaged && stagedRows.length > 0) ? 'on' : 'off'" type="checkbox" :checked="fluidOnStaged && stagedRows.length > 0" @click.stop.prevent="toggleFluid" />
           <span class="fl-title">{{ fluidOnStaged ? "已暂存文件" : "未暂存文件" }} <span class="n">{{ fluidOnStaged ? stagedRows.length : workRows.length }}</span></span>
           <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
@@ -61,7 +61,7 @@
             @select="clickWork" @menu="workMenu" @menu-dir="workDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
         <div class="fsec-head" ref="stagedHead">
-          <input type="checkbox" :checked="stagedRows.length > 0" @click.stop.prevent="toggleMany(stagedRows)" />
+          <input :key="(stagedRows.length > 0) ? 'on' : 'off'" type="checkbox" :checked="stagedRows.length > 0" @click.stop.prevent="toggleMany(stagedRows)" />
           <span class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
         </div>
         <div class="fsec">
@@ -71,7 +71,7 @@
       </template>
       <template v-else>
         <div class="split-head sticky">
-          <input type="checkbox" :checked="noneAllStaged" @click.stop.prevent="toggleMany(pendingRows)" />
+          <input :key="noneAllStaged ? 'on' : 'off'" type="checkbox" :checked="noneAllStaged" @click.stop.prevent="toggleMany(pendingRows)" />
           <span class="fl-title">待定的文件 <span class="n">{{ pendingRows.length }}</span></span>
           <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
