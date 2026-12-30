@@ -21,7 +21,7 @@
       </div>
       <div class="splitwrap" ref="splitwrap">
         <div class="fpane" :style="{ flex: '0 0 ' + (splitRatio * 100) + '%' }">
-          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" emptyText="工作区干净"
+          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText"
             @select="clickWork" @menu="workMenu" @menu-dir="workDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
         <div class="splitter h" :class="{ active: dragging }" @mousedown.prevent="startSplit"></div>
@@ -30,7 +30,7 @@
             <input :key="(stagedRows.length > 0) ? 'on' : 'off'" type="checkbox" :checked="stagedRows.length > 0" @click.stop.prevent="toggleMany(stagedRows)" />
             <span class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
           </div>
-          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" emptyText="没有已暂存文件"
+          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="stagedEmptyText"
             @select="clickStaged" @menu="stagedMenu" @menu-dir="stagedDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
       </div>
@@ -57,7 +57,7 @@
           </span>
         </div>
         <div class="fsec">
-          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" emptyText="工作区干净"
+          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText"
             @select="clickWork" @menu="workMenu" @menu-dir="workDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
         <div class="fsec-head" ref="stagedHead">
@@ -65,7 +65,7 @@
           <span class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
         </div>
         <div class="fsec">
-          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" emptyText="没有已暂存文件"
+          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="stagedEmptyText"
             @select="clickStaged" @menu="stagedMenu" @menu-dir="stagedDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
       </template>
@@ -89,7 +89,7 @@
           </span>
         </div>
         <div class="fsec">
-          <FileGroup ref="pendingGroup" mode="mixed" :files="pendingRows" :view="view" :selected="selectedKeys" :cursor="cursor" emptyText="工作区干净"
+          <FileGroup ref="pendingGroup" mode="mixed" :files="pendingRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText"
             @select="clickPending" @menu="pendingMenu" @menu-dir="pendingDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
       </template>
@@ -212,6 +212,8 @@ export default {
     isMac() { return /Mac/i.test(navigator.userAgent); },
     finderLabel() { return /Windows/i.test(navigator.userAgent) ? "在资源管理器中显示" : "在访达中显示"; },
     workPaths() { return new Set([...unstagedFiles(), ...untrackedFiles()].map((f) => f.path)); },
+    workEmptyText() { return store.entriesLoading ? "正在加载…" : "工作区干净"; },
+    stagedEmptyText() { return store.entriesLoading ? "正在加载…" : "没有已暂存文件"; },
     stagedRows() {
       const list = stagedFiles().map((f) => ({ ...f, staged: true, hasWork: this.workPaths.has(f.path) }));
       return sortFiles(list, this.sort);

@@ -45,8 +45,9 @@
           <span class="cdate">{{ relDate(c.date) }}</span>
           <span class="chash" @click.stop="copyHash(c.hash)" @dblclick.stop>{{ c.short }}</span>
         </div>
-        <div class="more" v-if="store.commitsLoading">正在加载更多提交…</div>
-        <div class="empty" v-if="!graph.commits.length">暂无提交记录</div>
+        <div class="more" v-if="store.commitsLoading && store.commits.length">正在加载更多提交…</div>
+        <div class="empty loading" v-if="store.commitsLoading && !store.commits.length">正在加载…</div>
+        <div class="empty" v-if="!store.commitsLoading && !graph.commits.length">暂无提交记录</div>
       </div>
     </div>
     <div class="empty" v-else>暂无提交记录</div>

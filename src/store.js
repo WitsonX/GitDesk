@@ -23,7 +23,9 @@ function readDisplay() {
 }
 
 const HISTORY_KEY = "gitdesk.historyFilter";
-const HISTORY_DEFAULTS = { scope: "all", showRemotes: true, order: "date", file: null, hashes: null };
+// showRemotes 默认关闭：scope=all 时 git log 走 --branches（只遍历本地分支），
+// 切换仓库不再遍历远程分支提交，内网盘上首屏更快；用户可显式开启「显示远程」。
+const HISTORY_DEFAULTS = { scope: "all", showRemotes: false, order: "date", file: null, hashes: null };
 function readHistoryFilter() {
   try {
     const v = JSON.parse(localStorage.getItem(HISTORY_KEY)) || {};
@@ -54,13 +56,16 @@ export const store = reactive({
   folders: loadFolders(),
   folderScans: {},
   entries: [],
+  entriesLoading: false,
   commits: [],
   commitsHasMore: false,
   commitsCurLine: false,
   commitsLoading: false,
   branches: [],
   tags: [],
+  tagsLoaded: false,
   stashes: [],
+  stashesLoaded: false,
   selectedStash: null,
   stashFiles: [],
   stashPath: null,
@@ -280,8 +285,13 @@ function applyCachedRepo(path) {
   store.commitsHasMore = cached.commitsHasMore;
   store.commitsCurLine = cached.commitsCurLine;
   store.branches = cached.branches;
-  store.tags = cached.tags;
-  store.stashes = cached.stashes;
+  store.tags = cached.tags || [];
+  store.tagsLoaded = !!cached.tagsLoaded;
+  store.stashes = cached.stashes || [];
+  store.stashesLoaded = !!cached.stashesLoaded;
+  // 缓存内容已立即可见，无需再显示「正在加载」提示；后台刷新会静默覆盖。
+  store.entriesLoading = false;
+  store.commitsLoading = false;
   return true;
 }
 
@@ -291,6 +301,23 @@ export async function openRepo(path) {
   try {
     store.busy = true;
     store.pendingRepo = path;
+    // 一点击切换立即清空旧列表并显示「正在加载」，避免 open_repo 期间仍残留上一个仓库的内容。
+    store.selectedPath = null;
+    store.selectedStaged = false;
+    store.diff = "";
+    store.entries = [];
+    store.entriesLoading = true;
+    store.commits = [];
+    store.commitsHasMore = false;
+    store.commitsCurLine = false;
+    store.commitsLoading = true;
+    store.branches = [];
+    store.tags = [];
+    store.tagsLoaded = false;
+    store.stashes = [];
+    store.stashesLoaded = false;
+    clearCommit();
+    clearStash();
     const opened = await invoke("open_repo", { path });
     // 快速连点不同仓库时，只接受最后一次切换，避免旧请求覆盖新仓库。
     if (gen !== openGen) return false;
@@ -300,28 +327,13 @@ export async function openRepo(path) {
     store.repos = recentRepos();
     scheduleBadges();
     localStorage.setItem("gitdesk.lastRepo", store.repo.path);
-    store.selectedPath = null;
-    store.selectedStaged = false;
-    store.diff = "";
-    store.entries = [];
-    store.commits = [];
-    store.commitsHasMore = false;
-    store.commitsCurLine = false;
-    store.commitsLoading = false;
-    store.branches = [];
-    store.tags = [];
-    store.stashes = [];
-    clearCommit();
-    clearStash();
-    // 最近打开过的仓库先展示会话内缓存，再把最新状态静默刷新到界面。
-    const hadCache = applyCachedRepo(summary.path);
-    if (hadCache) {
-      // 有缓存则内容已立即可见，立刻撤遮罩。
-      store.pendingRepo = null;
-    }
-    // 无缓存时遮罩先留着，等 refreshAll 里首屏日志真正落地后再撤，避免先闪一块空白。
-    // open_repo 已同时返回摘要和状态，避免再执行一次耗时的 git status。
-    await refreshAll({ refreshRepo: false, initialEntries: opened.entries, clearPending: !hadCache });
+    // 最近打开过的仓库先展示会话内缓存（历史列表等），再把最新状态静默刷新到界面。
+    applyCachedRepo(summary.path);
+    // open_repo 已返回最新的 git status，待提交文件列表立即落地，不等待后续异步刷新。
+    store.entries = (opened.entries || []).map(normEntry);
+    store.entriesLoading = false;
+    // 待提交区与历史区各自异步加载，谁先返回谁先显示（见 refreshAll 里的独立赋值）。
+    await refreshAll({ refreshRepo: false, initialEntries: opened.entries });
     if (gen !== openGen) return false;
     ok = true;
     return true;
@@ -492,9 +504,34 @@ export async function refreshStatus() {
   } catch (e) { fail(e); }
 }
 
+// 标签懒加载：切换仓库时不拉取，用户展开侧栏「标签」面板时才请求。
+// 带一次性标记，避免每次展开都重新请求。
+export async function loadTags() {
+  if (!store.repo || store.tagsLoaded) return;
+  try {
+    const tags = await invoke("tags");
+    store.tags = tags || [];
+    store.tagsLoaded = true;
+    const cached = repoCache.get(normPath(store.repo.path));
+    if (cached) { cached.tags = store.tags; cached.tagsLoaded = true; }
+  } catch (e) { fail(e); }
+}
+
+// 贮藏懒加载：同标签，展开「贮藏」面板时按需请求。
+export async function loadStashes() {
+  if (!store.repo || store.stashesLoaded) return;
+  try {
+    const stashes = await invoke("stashes");
+    store.stashes = stashes || [];
+    store.stashesLoaded = true;
+    const cached = repoCache.get(normPath(store.repo.path));
+    if (cached) { cached.stashes = store.stashes; cached.stashesLoaded = true; }
+  } catch (e) { fail(e); }
+}
+
 let refreshGen = 0;
 
-export async function refreshAll({ refreshRepo = true, initialEntries = null, clearPending = false } = {}) {
+export async function refreshAll({ refreshRepo = true, initialEntries = null } = {}) {
   if (!store.repo) return;
   const gen = ++refreshGen;
   const repoPath = store.repo.path;
@@ -504,51 +541,47 @@ export async function refreshAll({ refreshRepo = true, initialEntries = null, cl
     // 这些读取互不依赖，后端均在阻塞线程池中执行；Windows/内网盘上可真正并行。
     const track = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
     const branchesTask = track(invoke("branches"));
+    // 待提交区（entries）与历史区（page）各自异步加载，谁先返回谁先落地，互不阻塞。
     const entriesTask = initialEntries ? Promise.resolve({ value: initialEntries }) : track(invoke("repo_status"));
-    const tagsTask = track(invoke("tags"));
-    const stashesTask = track(invoke("stashes"));
+    // entries 不依赖分支，先启动并在返回后立即落地。
+    const entriesPromise = entriesTask.then(async (result) => {
+      if (result.error) throw result.error;
+      if (!isCurrent()) return;
+      const entries = (result.value || []).map(normEntry);
+      store.entries = entries;
+      store.entriesLoading = false;
+      const cached = repoCache.get(normPath(repoPath));
+      if (cached) cached.entries = entries;
+    });
     const branchesResult = await branchesTask;
     if (branchesResult.error) throw branchesResult.error;
     if (!isCurrent()) return;
     store.branches = branchesResult.value;
-    // 分支列表就绪后再校验历史筛选范围，避免沿用上一个仓库的分支状态；
-    // 状态、标签和贮藏继续在后台并行读取，不阻塞历史开始加载。
-    const pageTask = track(fetchLogPage(0, FIRST_PAGE));
-    const [entriesResult, pageResult, tagsResult, stashesResult] = await Promise.all([
-      entriesTask,
-      pageTask,
-      tagsTask,
-      stashesTask,
-    ]);
-    for (const result of [entriesResult, pageResult, tagsResult, stashesResult]) {
-      if (result.error) throw result.error;
-    }
+    // 分支列表就绪后再校验历史筛选范围，避免沿用上一个仓库的分支状态。
+    // 标签、贮藏改为懒加载：切换到仓库时不拉取，等用户展开对应面板再请求（见 loadTags/loadStashes）。
+    const pagePromise = fetchLogPage(0, FIRST_PAGE).then(async (page) => {
+      if (!isCurrent()) return;
+      store.commits = page.commits;
+      store.commitsHasMore = page.hasMore;
+      store.commitsCurLine = page.curLineExists;
+      store.commitsLoading = false;
+    });
+    await Promise.all([entriesPromise, pagePromise]);
     if (!isCurrent()) return;
-    const entries = (entriesResult.value || []).map(normEntry);
-    const page = pageResult.value;
-    const tags = tagsResult.value;
-    const stashes = stashesResult.value;
-    store.entries = entries;
-    store.commits = page.commits;
-    store.commitsHasMore = page.hasMore;
-    store.commitsCurLine = page.curLineExists;
-    store.commitsLoading = false;
-    store.tags = tags;
-    store.stashes = stashes;
-    // 无缓存首次打开时，首屏日志已落地，此刻撤掉加载遮罩。
-    if (clearPending) store.pendingRepo = null;
     cacheRepo(repoPath, {
-      entries,
+      entries: store.entries,
       commits: store.commits,
       commitsHasMore: store.commitsHasMore,
       commitsCurLine: store.commitsCurLine,
       branches: store.branches,
-      tags,
-      stashes,
+      tags: store.tags,
+      tagsLoaded: store.tagsLoaded,
+      stashes: store.stashes,
+      stashesLoaded: store.stashesLoaded,
     });
     // 外部工具改动后仍保持当前选中的贮藏；记录已消失（被 pop/drop）时回到工作区状态
     if (store.selectedStash) {
-      if (!stashes.some((s) => s.reflog === store.selectedStash)) clearStash();
+      if (!store.stashes.some((s) => s.reflog === store.selectedStash)) clearStash();
       else {
         try {
           const files = await invoke("stash_files", { reflog: store.selectedStash });
@@ -610,10 +643,14 @@ export function clearStash() {
 function clearCurrentRepo() {
   store.repo = null;
   store.entries = [];
+  store.entriesLoading = false;
   store.commits = [];
+  store.commitsLoading = false;
   store.branches = [];
   store.tags = [];
+  store.tagsLoaded = false;
   store.stashes = [];
+  store.stashesLoaded = false;
   clearStash();
   store.selectedPath = null;
   store.selectedStaged = false;
@@ -863,7 +900,10 @@ export async function stashSave({ message = "", keepIndex = false, includeUntrac
     keepIndex: !!keepIndex,
     includeUntracked: !!includeUntracked,
   });
+  // 新贮藏已产生，强制刷新贮藏列表
+  store.stashesLoaded = false;
   await refreshAll();
+  await loadStashes();
   return text;
 }
 
@@ -874,7 +914,10 @@ export async function stashAction(action, reflog, reindex = false) {
   const text = await invoke(cmd, args);
   // pop/drop 会让后续 reflog 索引前移，选中态不再可靠，直接回到工作区状态
   if (store.selectedStash) clearStash();
+  // 贮藏列表已懒加载，操作后强制重新拉取一次，避免列表与真实状态脱节
+  store.stashesLoaded = false;
   await refreshAll();
+  await loadStashes();
   return text;
 }
 

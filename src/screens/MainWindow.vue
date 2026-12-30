@@ -39,13 +39,6 @@
             <button class="btn" @click="$emit('open-clone')">克隆仓库</button>
           </div>
         </div>
-        <div v-if="store.pendingRepo" class="repo-loading">
-          <div class="repo-loading-spin">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9" /><path d="M12 3 8.4.4M12 3l-3.6 2.6" /></svg>
-          </div>
-          <div class="repo-loading-name">{{ pendingName }}</div>
-          <div class="repo-loading-hint">正在打开仓库…</div>
-        </div>
       </div>
     </div>
     <StatusBar />
@@ -95,13 +88,6 @@ export default {
   computed: {
     historyStyle() {
       return this.layout.history == null ? {} : { flex: "0 0 auto", height: this.layout.history + "px" };
-    },
-    pendingName() {
-      const p = this.store.pendingRepo;
-      if (!p) return "";
-      const r = this.store.repos.find((x) => x.path === p);
-      if (r) return this.store.aliases[p] || r.name;
-      return this.store.aliases[p] || p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
     },
   },
   watch: {

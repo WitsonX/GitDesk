@@ -32,7 +32,6 @@ impl AppState {
 pub(crate) struct LogDecoCache {
     head: String,
     scope: String,
-    show_remotes: bool,
     order: String,
     cur: HashSet<String>,
     cur_line_exists: bool,
@@ -496,24 +495,32 @@ fn read_status(repo: &Path) -> Result<Vec<FileEntry>, String> {
 
 fn summarize_with_status(repo: &Path, status: &StatusInfo) -> Result<RepoSummary, String> {
     let top = run_git(Some(repo), &["rev-parse", "--show-toplevel"])?;
+    summarize_with_status_top(status, &top)
+}
+
+fn summarize_with_status_top(status: &StatusInfo, top: &str) -> Result<RepoSummary, String> {
     let top = top.trim();
     let top_path = Path::new(top);
     let name = top_path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| top.to_string());
-    let mut ahead = status.ahead;
-    let mut behind = status.behind;
-    if status.detached {
-        (ahead, behind) = detached_ab(top_path);
-    }
-    let merging = is_merging(top_path);
-    let rebasing = is_rebasing(top_path);
-    let has_remote = run_git(Some(top_path), &["remote"])
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let refs_now = run_git(
-        Some(top_path),
-        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash"],
-    )
-    .unwrap_or_default();
+    // 这些读取彼此独立，并行执行，避免内网盘上串行启动多个 git 进程拖慢切换。
+    let (detached_ab_res, merging, rebasing, has_remote, refs_now) = std::thread::scope(|s| {
+        let h_ab = s.spawn(|| if status.detached { detached_ab(top_path) } else { (0, 0) });
+        let h_merging = s.spawn(|| is_merging(top_path));
+        let h_rebasing = s.spawn(|| is_rebasing(top_path));
+        let h_remote = s.spawn(|| run_git(Some(top_path), &["remote"]).map(|s| !s.trim().is_empty()).unwrap_or(false));
+        let h_refs = s.spawn(|| run_git(
+            Some(top_path),
+            &["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags", "refs/stash"],
+        ).unwrap_or_default());
+        (
+            h_ab.join().unwrap_or((0, 0)),
+            h_merging.join().unwrap_or(false),
+            h_rebasing.join().unwrap_or(false),
+            h_remote.join().unwrap_or(false),
+            h_refs.join().unwrap_or_default(),
+        )
+    });
+    let (ahead, behind) = if status.detached { detached_ab_res } else { (status.ahead, status.behind) };
     let rev = repo_rev_digest(&[
         status.head_hash.trim(),
         refs_now.trim(),
@@ -552,8 +559,16 @@ pub async fn open_repo(path: String, state: tauri::State<'_, AppState>) -> Resul
     let seq = state.open_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let p = PathBuf::from(path);
     let opened = tauri::async_runtime::spawn_blocking(move || {
-        let status = read_status_info(&p)?;
-        let repo = summarize_with_status(&p, &status)?;
+        // status（待提交文件列表 + 分支信息）与 toplevel 彼此独立，并行执行，
+        // 内网盘上减少一次串行 git 进程启动，切换仓库更快。
+        let (status_res, top_res) = std::thread::scope(|s| {
+            let h_status = s.spawn(|| read_status_info(&p));
+            let h_top = s.spawn(|| run_git(Some(&p), &["rev-parse", "--show-toplevel"]));
+            (h_status.join(), h_top.join())
+        });
+        let status = status_res.map_err(|_| "读取仓库状态失败".to_string())??;
+        let top = top_res.map_err(|_| "定位仓库根目录失败".to_string())??;
+        let repo = summarize_with_status_top(&status, &top)?;
         Ok::<_, String>(OpenRepoResult { repo, entries: status.entries })
     })
     .await
@@ -699,14 +714,16 @@ fn cur_line(repo: &Path, scope: &str, show_remotes: bool, order: &str) -> Result
     Ok((cur, in_scope))
 }
 
-/// 带缓存的当前分支线计算：翻页/二次切换时，只要 HEAD 与筛选参数不变就复用上次结果，
+/// 带缓存的当前分支线计算：翻页/二次切换时，只要 HEAD 与 scope/order 不变就复用上次结果，
 /// 省掉 cur_line 内部的 4~5 次 git 进程（内网盘上每次进程启动要几百毫秒）。
+/// 缓存键刻意不含 show_remotes：它只影响「主线」是否纳入远程分支，对当前分支线这个
+/// 纯视觉高亮的差异可忽略，却能避免切换「显示/隐藏远程」时缓存失效、白白多跑 4 次进程。
 fn cur_line_cached(repo: &Path, scope: &str, show_remotes: bool, order: &str, log_deco: &Arc<Mutex<Option<LogDecoCache>>>) -> Result<(HashSet<String>, bool), String> {
     let head = run_git(Some(repo), &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
     {
         let cache = log_deco.lock().unwrap();
         if let Some(c) = cache.as_ref() {
-            if c.head == head && c.scope == scope && c.show_remotes == show_remotes && c.order == order {
+            if c.head == head && c.scope == scope && c.order == order {
                 return Ok((c.cur.clone(), c.cur_line_exists));
             }
         }
@@ -715,7 +732,6 @@ fn cur_line_cached(repo: &Path, scope: &str, show_remotes: bool, order: &str, lo
     *log_deco.lock().unwrap() = Some(LogDecoCache {
         head,
         scope: scope.to_string(),
-        show_remotes,
         order: order.to_string(),
         cur: cur.clone(),
         cur_line_exists,
@@ -796,8 +812,9 @@ fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, sho
             remote_only: false,
         });
     }
-    // 远端已有但尚未拉取到任何本地分支（且不是 HEAD）的提交，供前端淡色显示
-    if !commits.is_empty() {
+    // 远端已有但尚未拉取到任何本地分支（且不是 HEAD）的提交，供前端淡色显示。
+    // 仅当显示远程分支时才需要这个标注；隐藏远程时直接跳过，省掉 1 次遍历提交图的 rev-list。
+    if !commits.is_empty() && show_remotes {
         let unpulled: HashSet<String> = {
             let mut rargs: Vec<&str> = vec!["rev-list"];
             for c in &commits {

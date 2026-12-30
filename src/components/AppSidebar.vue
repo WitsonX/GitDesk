@@ -125,13 +125,13 @@
         <div class="titem" v-if="!remoteBranches.length" style="color:var(--text-3)">（无远端）</div>
       </template>
 
-      <div class="tgroup" @click="open.tags = !open.tags">{{ open.tags ? "▾" : "▸" }} 标签</div>
+      <div class="tgroup" @click="toggleTags">{{ open.tags ? "▾" : "▸" }} 标签</div>
       <template v-if="open.tags">
         <div class="titem" v-for="t in store.tags" :key="t" @click="demo('标签 ' + t)"><span class="glyph">🏷</span>{{ t }}</div>
         <div class="titem" v-if="!store.tags.length" style="color:var(--text-3)">（无标签）</div>
       </template>
 
-      <div class="tgroup" @click="open.stashes = !open.stashes">{{ open.stashes ? "▾" : "▸" }} 贮藏</div>
+      <div class="tgroup" @click="toggleStashes">{{ open.stashes ? "▾" : "▸" }} 贮藏</div>
       <template v-if="open.stashes">
         <div class="titem stash-row" v-for="s in store.stashes" :key="s.reflog"
              :class="{ sel: store.selectedStash === s.reflog }" :title="stashTip(s)"
@@ -178,7 +178,7 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction, sameRepoPath } from "../store.js";
+import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction, loadTags, loadStashes, sameRepoPath } from "../store.js";
 import { pickFolder, confirmDialog } from "../dialog.js";
 import { relativeDate } from "../gitutil.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -306,9 +306,9 @@ export default {
           if (!f) return;
           const scan = this.store.folderScans[f.id];
           const kids = (scan || []).filter((c) => !foldedSet.has("r:" + c.path));
-          rows.push({ kind: "folder", key: prefix, id: f.id, f, name: f.name, open: f.open, depth, count: scan ? kids.length : null, folded: inFoldBox });
+          rows.push({ kind: "folder", key: prefix, id: f.id, f, name: f.name, open: f.open, depth, count: scan ? kids.length : null, folded: inFoldBox, inFoldBox });
           if (!f.open) return;
-          if (scan && !kids.length) rows.push({ kind: "fempty", key: prefix + ":empty", depth: depth + 1 });
+          if (scan && !kids.length) rows.push({ kind: "fempty", key: prefix + ":empty", depth: depth + 1, inFoldBox });
           for (const c of kids) {
             rows.push({
               kind: "repo",
@@ -318,18 +318,19 @@ export default {
               name: this.store.aliases[c.path] || c.rel,
               depth: depth + 1,
               child: true,
+              inFoldBox,
             });
           }
         } else if (t.startsWith("g:")) {
           const g = this.store.groups.find((x) => x.id === t.slice(2));
           if (!g) return;
-          rows.push({ kind: "group", key: prefix, id: g.id, g, name: g.name, open: g.open, depth, count: this.countRepos(g.id), folded: inFoldBox });
+          rows.push({ kind: "group", key: prefix, id: g.id, g, name: g.name, open: g.open, depth, count: this.countRepos(g.id), folded: inFoldBox, inFoldBox });
           if (g.open) walkTokens(g.id, depth + 1, inFoldBox);
         } else {
           const p = t.slice(2);
           const r = this.store.repos.find((x) => x.path === p) || this.repoInfoFor(p);
           if (!r) return;
-          rows.push({ kind: "repo", key: prefix, colorKey: "r:" + p, r: { path: p, name: r.base || r.name, branch: r.branch }, name: this.store.aliases[p] || r.name, depth, folded: inFoldBox });
+          rows.push({ kind: "repo", key: prefix, colorKey: "r:" + p, r: { path: p, name: r.base || r.name, branch: r.branch }, name: this.store.aliases[p] || r.name, depth, folded: inFoldBox, inFoldBox });
         }
       };
       walkTokens(null, 0, false);
@@ -349,6 +350,14 @@ export default {
     },
   },
   methods: {
+    toggleTags() {
+      this.open.tags = !this.open.tags;
+      if (this.open.tags) loadTags();
+    },
+    toggleStashes() {
+      this.open.stashes = !this.open.stashes;
+      if (this.open.stashes) loadStashes();
+    },
     isActive(r) {
       // 切换中优先高亮目标仓库（pendingRepo），切换完成回落到 store.repo。
       const p = this.store.pendingRepo || (this.store.repo && this.store.repo.path);
@@ -578,7 +587,7 @@ export default {
         active: row.kind === "repo" && this.isActive(row.r),
         cursor: row.key === this.cursor,
         dragging: isDragged,
-        "drop-inside": !!dt && dt.pos === "inside",
+        "drop-inside": !!dt && (dt.pos === "inside" || dt.pos === "foldbox"),
         "drop-before": !!dt && dt.pos === "before",
         "drop-after": !!dt && dt.pos === "after",
       };
@@ -725,7 +734,11 @@ export default {
         if (y < r.top || y > r.bottom) continue;
         const key = el.getAttribute("data-row-key");
         const row = this.treeRows.find((rw) => rw.key === key);
-        if (!row || row.child) return null;
+        if (!row) return null;
+        if (row.kind === "foldbox" || row.inFoldBox) {
+          return this.validDrop(row, "foldbox") ? { key, pos: "foldbox" } : null;
+        }
+        if (row.child) return null;
         const pos = this.dropPosForRow(row, y - r.top, r.height);
         return this.validDrop(row, pos) ? { key, pos } : null;
       }
@@ -765,9 +778,8 @@ export default {
     validDrop(row, pos) {
       const item = this.dragItem;
       if (!item) return false;
-      if (row.kind === "foldbox") {
-        const token = this.itemToken(item);
-        return !!token && !isTokenFolded(token);
+      if (row.kind === "foldbox" || pos === "foldbox" || row.inFoldBox) {
+        return !!this.itemToken(item);
       }
       if (row.folded && row.kind === "repo") return false;
       if (row.kind === "folder" && pos === "inside") return false;
@@ -814,8 +826,8 @@ export default {
     },
     applyDrop(item, row, pos) {
       const token = this.itemToken(item);
-      if (row.kind === "foldbox") {
-        if (token) {
+      if (row.kind === "foldbox" || pos === "foldbox") {
+        if (token && !isTokenFolded(token)) {
           foldToken(token);
           this.toast("已移入折叠区，全部拉取会跳过它");
         }

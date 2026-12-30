@@ -109,7 +109,7 @@
 </template>
 
 <script>
-import { store, createBranchAt, deleteBranches } from "../store.js";
+import { store, createBranchAt, deleteBranches, loadTags } from "../store.js";
 
 export default {
   name: "BranchDialog",
@@ -158,6 +158,8 @@ export default {
     },
   },
   mounted() {
+    // 新建分支下拉里要显示标签，标签已改为懒加载，打开弹窗时确保就绪
+    loadTags();
     // 右键预选的分支可能已被外部工具删掉，或是当前分支，先清掉无效项
     this.selected = this.selected.filter((k) => {
       const b = this.rows.find((x) => this.keyOf(x) === k);
