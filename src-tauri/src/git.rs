@@ -597,7 +597,7 @@ pub async fn repo_status(state: tauri::State<'_, AppState>) -> Result<Vec<FileEn
         .map_err(|e| format!("任务执行失败：{e}"))?
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct CommitInfo {
     pub hash: String,
     pub short: String,
@@ -772,13 +772,17 @@ fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, sho
         args.push(&n);
     }
     args.push(&pretty);
+    let mut stdin_hashes = String::new();
     if use_hashes {
+        // 哈希集合可能很多（如「全部在列表中显示」），走 --stdin 避免命令行长度上限
         for h in hashes.unwrap() {
             if h.is_empty() || h.len() > 64 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err("提交号格式不合法".to_string());
             }
-            args.push(h.as_str());
+            stdin_hashes.push_str(h);
+            stdin_hashes.push('\n');
         }
+        args.push("--stdin");
     } else if let Some(fp) = file {
         if fp.is_empty() || fp.starts_with(':') || fp.contains('\0') {
             return Err("文件路径不合法".to_string());
@@ -786,7 +790,12 @@ fn read_log_filtered<'a>(repo: &Path, skip: u32, limit: u32, scope: &'a str, sho
         args.push("--");
         args.push(fp);
     }
-    let out = match run_git(Some(repo), &args) {
+    let res = if use_hashes {
+        run_git_stdin(repo, &args, stdin_hashes.as_bytes())
+    } else {
+        run_git(Some(repo), &args)
+    };
+    let out = match res {
         Ok(out) => out,
         Err(e) if is_empty_repo_error(&e) => return Ok(LogPage { commits: Vec::new(), cur_line_exists: false }),
         Err(e) => return Err(e),
@@ -859,6 +868,8 @@ pub async fn repo_log(
 pub struct SearchResults {
     pub commits: Vec<CommitInfo>,
     pub files: Vec<String>,
+    #[serde(rename = "commitTotal")]
+    pub commit_total: usize,
 }
 
 fn parse_search_commits(out: &str) -> Vec<CommitInfo> {
@@ -938,44 +949,72 @@ pub fn search_repo(query: String, state: tauri::State<AppState>) -> Result<Searc
     Ok(search_repo_in(&repo, query.trim()))
 }
 
+/// 搜索命中的全部提交哈希，按主题匹配、作者匹配、短哈希解析的顺序去重排列
+fn search_commit_hashes(repo: &Path, q: &str) -> Vec<String> {
+    let mentioned = resolve_mentioned_commits(repo, q);
+    if !mentioned.is_empty() { return mentioned.into_iter().map(|c| c.hash).collect(); }
+    let mut hashes: Vec<String> = Vec::new();
+    let push = |list: &mut Vec<String>, h: &str| {
+        let h = h.trim();
+        if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) && !list.iter().any(|x| x == h) {
+            list.push(h.to_string());
+        }
+    };
+    let grep = format!("--grep={q}");
+    if let Ok(out) = run_git(Some(repo), &["log", "--all", "--topo-order", "-i", "-F", &grep, "--pretty=format:%H"]) {
+        for line in out.lines() { push(&mut hashes, line); }
+    }
+    let mut escaped = String::new();
+    for ch in q.chars() {
+        if ".*+?()|[]{}\\^$".contains(ch) { escaped.push('\\'); }
+        escaped.push(ch);
+    }
+    let author_arg = format!("--author={escaped}");
+    if let Ok(out) = run_git(Some(repo), &["log", "--all", "--topo-order", "-i", &author_arg, "--pretty=format:%H"]) {
+        for line in out.lines() { push(&mut hashes, line); }
+    }
+    let lower = q.to_lowercase();
+    if lower.len() >= 4 && lower.len() <= 40 && lower.chars().all(|c| c.is_ascii_hexdigit()) {
+        let spec = format!("{lower}^{{commit}}");
+        if let Ok(h) = run_git(Some(repo), &["rev-parse", "--verify", "--quiet", &spec]) {
+            push(&mut hashes, &h);
+        }
+    }
+    hashes
+}
+
+fn preview_commits(repo: &Path, hashes: &[String]) -> Vec<CommitInfo> {
+    if hashes.is_empty() { return Vec::new(); }
+    let pretty = "--pretty=format:%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
+    let mut args: Vec<&str> = vec!["log", "--no-walk=unsorted", pretty];
+    for h in hashes { args.push(h.as_str()); }
+    match run_git(Some(repo), &args) {
+        Ok(out) => {
+            let parsed = parse_search_commits(&out);
+            hashes.iter().filter_map(|h| parsed.iter().find(|c| &c.hash == h).cloned()).collect()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+#[tauri::command]
+pub fn search_all_commits(query: String, state: tauri::State<AppState>) -> Result<Vec<String>, String> {
+    let repo = repo_path(&state)?;
+    let q = query.trim();
+    if q.is_empty() || q.contains('\0') || q.len() > 300 { return Ok(Vec::new()); }
+    Ok(search_commit_hashes(&repo, q))
+}
+
+const SEARCH_PREVIEW_COMMITS: usize = 10;
+
 fn search_repo_in(repo: &Path, q: &str) -> SearchResults {
     if q.is_empty() || q.contains('\0') || q.len() > 300 {
-        return SearchResults { commits: Vec::new(), files: Vec::new() };
+        return SearchResults { commits: Vec::new(), files: Vec::new(), commit_total: 0 };
     }
-    let fmt = "%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D";
-    let pretty = format!("--pretty=format:{fmt}");
-    let mut commits: Vec<CommitInfo> = resolve_mentioned_commits(repo, q);
-    if commits.is_empty() {
-        let grep = format!("--grep={q}");
-        if let Ok(out) = run_git(Some(repo), &["log", "--all", "--topo-order", "-i", "-F", &grep, "-n", "20", &pretty]) {
-            commits.extend(parse_search_commits(&out));
-        }
-        let mut escaped = String::new();
-        for ch in q.chars() {
-            if ".*+?()|[]{}\\^$".contains(ch) { escaped.push('\\'); }
-            escaped.push(ch);
-        }
-        let author_arg = format!("--author={escaped}");
-        if let Ok(out) = run_git(Some(repo), &["log", "--all", "--topo-order", "-i", &author_arg, "-n", "10", &pretty]) {
-            for c in parse_search_commits(&out) {
-                if commits.len() >= 20 { break; }
-                commits_push_unique(&mut commits, &c);
-            }
-        }
-        let lower = q.to_lowercase();
-        if lower.len() >= 4 && lower.len() <= 40 && lower.chars().all(|c| c.is_ascii_hexdigit()) {
-            let spec = format!("{lower}^{{commit}}");
-            if let Ok(h) = run_git(Some(repo), &["rev-parse", "--verify", "--quiet", &spec]) {
-                let full = h.trim().to_string();
-                if !full.is_empty() && !commits.iter().any(|c| c.hash == full) {
-                    if let Ok(out) = run_git(Some(repo), &["log", "-n", "1", &full, &pretty]) {
-                        commits.extend(parse_search_commits(&out));
-                    }
-                }
-            }
-        }
-    }
-    if commits.len() > 50 { commits.truncate(50); }
+    let hashes = search_commit_hashes(repo, q);
+    let commit_total = hashes.len();
+    let preview_n = hashes.len().min(SEARCH_PREVIEW_COMMITS);
+    let commits = preview_commits(repo, &hashes[..preview_n]);
 
     let ql = q.to_lowercase();
     let mut files: Vec<String> = Vec::new();
@@ -991,7 +1030,7 @@ fn search_repo_in(repo: &Path, q: &str) -> SearchResults {
         });
         files = matched.into_iter().take(20).map(|s| s.to_string()).collect();
     }
-    SearchResults { commits, files }
+    SearchResults { commits, files, commit_total }
 }
 
 #[tauri::command]
@@ -2477,6 +2516,7 @@ pub struct RepoBadges {
     pub ahead: u32,
     pub behind: u32,
     pub has_remote: bool,
+    pub entries: Vec<FileEntry>,
 }
 
 fn parse_badges(out: &str) -> (u32, u32, u32) {
@@ -2525,24 +2565,93 @@ fn detached_ab(repo: &Path) -> (u32, u32) {
     (0, 0)
 }
 
+fn badge_entries(out: &str) -> Vec<FileEntry> {
+    let mut entries = Vec::new();
+    for line in out.lines() {
+        if let Some(path) = line.strip_prefix("? ") {
+            entries.push(FileEntry { path: path.trim_matches('"').to_string(), x: '?', y: '?' });
+            continue;
+        }
+        let (xy, path) = if line.starts_with("1 ") {
+            let mut it = line.splitn(9, ' ');
+            it.next();
+            let xy = it.next().unwrap_or("");
+            (xy, it.nth(6))
+        } else if line.starts_with("2 ") {
+            let mut it = line.splitn(10, ' ');
+            it.next();
+            let xy = it.next().unwrap_or("");
+            (xy, it.nth(7).map(|p| p.split('\t').next().unwrap_or(p)))
+        } else if line.starts_with("u ") {
+            let mut it = line.splitn(11, ' ');
+            it.next();
+            let xy = it.next().unwrap_or("");
+            (xy, it.nth(8))
+        } else {
+            continue;
+        };
+        if let Some(path) = path {
+            let path = if let Some(pos) = path.find(" -> ") { &path[pos + 4..] } else { path };
+            let mut chars = xy.chars();
+            entries.push(FileEntry {
+                path: path.trim_matches('"').to_string(),
+                x: norm_xy(chars.next()),
+                y: norm_xy(chars.next()),
+            });
+        }
+    }
+    entries
+}
+
+fn repo_has_remote(repo: &Path) -> bool {
+    let cfg = repo.join(".git").join("config");
+    if let Ok(text) = std::fs::read_to_string(&cfg) {
+        if text.lines().any(|l| l.trim_start().starts_with("[remote ")) { return true; }
+    }
+    run_git(Some(repo), &["remote"]).map(|s| !s.trim().is_empty()).unwrap_or(false)
+}
+
+fn compute_repo_badges(repo: &Path) -> Option<RepoBadges> {
+    let out = run_git(Some(repo), &["-c", "core.quotepath=false", "status", "--porcelain=v2", "--branch", "--untracked-files=all"]).ok()?;
+    let (changes, mut ahead, mut behind) = parse_badges(&out);
+    if out.lines().any(|l| l == "# branch.head (detached)") {
+        let (a, b) = detached_ab(repo);
+        ahead = a;
+        behind = b;
+    }
+    let entries = badge_entries(&out);
+    let has_remote = repo_has_remote(repo);
+    Some(RepoBadges { path: repo.to_string_lossy().into_owned(), changes, ahead, behind, has_remote, entries })
+}
+
 #[tauri::command]
 pub async fn repo_badges(paths: Vec<String>) -> Result<Vec<RepoBadges>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut list = Vec::new();
-        for p in paths {
-            let repo = PathBuf::from(&p);
-            if !repo.is_dir() { continue; }
-            let Ok(out) = run_git(Some(&repo), &["status", "--porcelain=v2", "--branch", "--untracked-files=all"]) else { continue; };
-            let (changes, mut ahead, mut behind) = parse_badges(&out);
-            if out.lines().any(|l| l == "# branch.head (detached)") {
-                let (a, b) = detached_ab(&repo);
-                ahead = a;
-                behind = b;
+        let dirs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut indexed = Vec::new();
+        std::thread::scope(|s| {
+            let workers = dirs.len().min(4);
+            let mut handles = Vec::new();
+            for _ in 0..workers {
+                let next = &next;
+                let dirs = &dirs;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= dirs.len() { break; }
+                        if let Some(b) = compute_repo_badges(&dirs[i]) { local.push((i, b)); }
+                    }
+                    local
+                }));
             }
-            let has_remote = run_git(Some(&repo), &["remote"]).map(|s| !s.trim().is_empty()).unwrap_or(false);
-            list.push(RepoBadges { path: p, changes, ahead, behind, has_remote });
-        }
-        Ok(list)
+            for h in handles {
+                if let Ok(mut part) = h.join() { indexed.append(&mut part); }
+            }
+        });
+        indexed.sort_by_key(|(i, _)| *i);
+        Ok(indexed.into_iter().map(|(_, b)| b).collect())
     })
     .await
     .map_err(|e| format!("任务执行失败：{e}"))?
@@ -3152,6 +3261,13 @@ mod tests {
         assert_eq!(parse_badges(out), (3, 2, 3));
         assert_eq!(parse_badges("# branch.head main\n"), (0, 0, 0));
         assert_eq!(parse_badges(""), (0, 0, 0));
+        let e = badge_entries(out);
+        assert_eq!(e.len(), 3);
+        assert_eq!((e[1].x, e[1].y), ('R', ' '));
+        assert_eq!(&e[2].path, "untracked.txt");
+        let real_rename = "2 R. N... 100644 100644 100644 1111111 2222222 R100 new name.txt\told name.txt\n";
+        let re = badge_entries(real_rename);
+        assert_eq!(re[0].path, "new name.txt");
     }
 
     #[test]
@@ -3801,9 +3917,20 @@ mod tests {
 
         let r = search_repo_in(&dir, "右键操作");
         assert_eq!(r.commits.len(), 2, "中文关键词应命中提交说明");
+        assert_eq!(r.commit_total, 2);
 
+        for i in 0..12 {
+            run_git(Some(&dir), &["commit", "--allow-empty", "-m", &format!("extra {i}")]).unwrap();
+        }
         let by_author = search_repo_in(&dir, "Tester");
-        assert!(by_author.commits.len() >= 3, "作者名搜索也应返回提交");
+        assert_eq!(by_author.commits.len(), 10, "下拉预览最多 10 条");
+        assert_eq!(by_author.commit_total, 15, "总数应是全部匹配提交");
+        let all = search_commit_hashes(&dir, "Tester");
+        assert_eq!(all.len(), 15, "列表中显示应能拿到全部匹配提交");
+        let state = AppState::new();
+        let page = read_log_filtered(&dir, 0, 50, "all", true, "date", None, Some(&all), &state.log_deco).unwrap();
+        assert_eq!(page.commits.len(), 15, "hashes 筛选应完整返回所有提交");
+        assert!(page.commits.iter().all(|c| all.contains(&c.hash)));
 
         let by_file = search_repo_in(&dir, "menu.rs");
         assert!(by_file.files.iter().any(|f| f == "menu.rs"));

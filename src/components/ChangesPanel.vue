@@ -3,12 +3,24 @@
     <template v-if="stageView === 'split'">
       <div class="split-head">
         <input type="checkbox" :checked="false" @click.stop.prevent="toggleMany(workRows)" />
-        <span class="fl-title">未暂存文件 <span class="n">{{ workRows.length }}</span></span>
-        <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
-          <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
-        </span>
+        <template v-if="searchOpen">
+          <span class="fl-search">
+            <input class="fl-search-input" v-model="search" placeholder="搜索文件名 / 路径" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @keydown.esc.stop="onSearchEsc" />
+            <span class="fl-search-n">{{ searchMatched }}</span>
+            <span v-if="search" class="fl-search-x" @click.stop="search = ''">✕</span>
+          </span>
+        </template>
+        <template v-else>
+          <span class="fl-title">未暂存文件 <span class="n">{{ workRows.length }}</span></span>
+          <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
+            <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
+          </span>
+        </template>
         <span class="fl-tools">
+        <span class="fl-btn icon" :class="{ on: searchOpen || !!search }" title="搜索文件名 / 路径" @click="toggleSearch">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          </span>
         <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
           <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
         </span>
@@ -21,16 +33,23 @@
       </div>
       <div class="splitwrap" ref="splitwrap">
         <div class="fpane" :style="{ flex: '0 0 ' + (splitRatio * 100) + '%' }">
-          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText"
+          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText" :sort="sort" :name-ratio="nameRatio" @sort-by="sortByColumn" @col-ratio="setNameRatio" @col-ratio-end="saveNameRatio"
             @select="clickWork" @menu="workMenu" @menu-dir="workDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
         <div class="splitter h" :class="{ active: dragging }" @mousedown.prevent="startSplit"></div>
         <div class="fpane second">
           <div class="split-head sub">
             <input :key="(stagedRows.length > 0) ? 'on' : 'off'" type="checkbox" :checked="stagedRows.length > 0" @click.stop.prevent="toggleMany(stagedRows)" />
-            <span class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
+            <template v-if="searchOpen">
+              <span class="fl-search">
+                <input class="fl-search-input" v-model="search" placeholder="搜索文件名 / 路径" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @keydown.esc.stop="onSearchEsc" />
+                <span class="fl-search-n">{{ searchMatched }}</span>
+                <span v-if="search" class="fl-search-x" @click.stop="search = ''">✕</span>
+              </span>
+            </template>
+            <span v-else class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
           </div>
-          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="stagedEmptyText"
+          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="stagedEmptyText" :sort="sort" :name-ratio="nameRatio" @sort-by="sortByColumn" @col-ratio="setNameRatio" @col-ratio-end="saveNameRatio"
             @select="clickStaged" @menu="stagedMenu" @menu-dir="stagedDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
       </div>
@@ -40,12 +59,24 @@
       <template v-if="stageView === 'fluid'">
         <div class="split-head sticky" ref="fluidBar">
           <input :key="(fluidOnStaged && stagedRows.length > 0) ? 'on' : 'off'" type="checkbox" :checked="fluidOnStaged && stagedRows.length > 0" @click.stop.prevent="toggleFluid" />
-          <span class="fl-title">{{ fluidOnStaged ? "已暂存文件" : "未暂存文件" }} <span class="n">{{ fluidOnStaged ? stagedRows.length : workRows.length }}</span></span>
-          <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
-            <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
-          </span>
+          <template v-if="searchOpen">
+            <span class="fl-search">
+              <input class="fl-search-input" v-model="search" placeholder="搜索文件名 / 路径" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @keydown.esc.stop="onSearchEsc" />
+              <span class="fl-search-n">{{ searchMatched }}</span>
+              <span v-if="search" class="fl-search-x" @click.stop="search = ''">✕</span>
+            </span>
+          </template>
+          <template v-else>
+            <span class="fl-title">{{ fluidOnStaged ? "已暂存文件" : "未暂存文件" }} <span class="n">{{ fluidOnStaged ? stagedRows.length : workRows.length }}</span></span>
+            <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
+              <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
+            </span>
+          </template>
           <span class="fl-tools">
+            <span class="fl-btn icon" :class="{ on: searchOpen || !!search }" title="搜索文件名 / 路径" @click="toggleSearch">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          </span>
             <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
               <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
             </span>
@@ -57,7 +88,7 @@
           </span>
         </div>
         <div class="fsec">
-          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText"
+          <FileGroup ref="workGroup" mode="unstaged" :files="workRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText" :sort="sort" :name-ratio="nameRatio" @sort-by="sortByColumn" @col-ratio="setNameRatio" @col-ratio-end="saveNameRatio"
             @select="clickWork" @menu="workMenu" @menu-dir="workDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
         <div class="fsec-head" ref="stagedHead">
@@ -65,19 +96,31 @@
           <span class="fl-title">已暂存文件 <span class="n">{{ stagedRows.length }}</span></span>
         </div>
         <div class="fsec">
-          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="stagedEmptyText"
+          <FileGroup ref="stagedGroup" mode="staged" :files="stagedRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="stagedEmptyText" :sort="sort" :name-ratio="nameRatio" @sort-by="sortByColumn" @col-ratio="setNameRatio" @col-ratio-end="saveNameRatio"
             @select="clickStaged" @menu="stagedMenu" @menu-dir="stagedDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
       </template>
       <template v-else>
         <div class="split-head sticky">
           <input :key="noneAllStaged ? 'on' : 'off'" type="checkbox" :checked="noneAllStaged" @click.stop.prevent="toggleMany(pendingRows)" />
-          <span class="fl-title">待定的文件 <span class="n">{{ pendingRows.length }}</span></span>
-          <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
-            <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
-          </span>
+          <template v-if="searchOpen">
+            <span class="fl-search">
+              <input class="fl-search-input" v-model="search" placeholder="搜索文件名 / 路径" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @keydown.esc.stop="onSearchEsc" />
+              <span class="fl-search-n">{{ searchMatched }}</span>
+              <span v-if="search" class="fl-search-x" @click.stop="search = ''">✕</span>
+            </span>
+          </template>
+          <template v-else>
+            <span class="fl-title">待定的文件 <span class="n">{{ pendingRows.length }}</span></span>
+            <span class="ex-filter-inline" :class="{ on: excludeRules.length }" @mouseenter="showExcludeTip($event)" @mouseleave="tip = null" @click.stop="tip = null; store.excludePrompt = true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z" /></svg>
+              <span v-if="hiddenWorkCount" class="ex-num">{{ hiddenWorkCount }}</span>
+            </span>
+          </template>
           <span class="fl-tools">
+            <span class="fl-btn icon" :class="{ on: searchOpen || !!search }" title="搜索文件名 / 路径" @click="toggleSearch">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          </span>
             <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
               <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
             </span>
@@ -89,7 +132,7 @@
           </span>
         </div>
         <div class="fsec">
-          <FileGroup ref="pendingGroup" mode="mixed" :files="pendingRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText"
+          <FileGroup ref="pendingGroup" mode="mixed" :files="pendingRows" :view="view" :selected="selectedKeys" :cursor="cursor" :empty-text="workEmptyText" :sort="sort" :name-ratio="nameRatio" @sort-by="sortByColumn" @col-ratio="setNameRatio" @col-ratio-end="saveNameRatio"
             @select="clickPending" @menu="pendingMenu" @menu-dir="pendingDirMenu" @toggle="toggleOne" @toggle-files="toggleMany" />
         </div>
       </template>
@@ -179,6 +222,11 @@ function readRatio() {
   return Number.isFinite(n) ? Math.max(0.15, Math.min(0.85, n)) : 0.45;
 }
 
+function readNameRatio() {
+  const n = parseFloat(readPref("gitdesk.fileNameRatio", "0.565"));
+  return Number.isFinite(n) ? Math.max(0.15, Math.min(0.85, n)) : 0.565;
+}
+
 export default {
   name: "ChangesPanel",
   components: { FileGroup },
@@ -190,6 +238,9 @@ export default {
       view: readPref("gitdesk.fileView", "single"),
       stageView: readPref("gitdesk.stageView", "fluid"),
       splitRatio: readRatio(),
+      nameRatio: readNameRatio(),
+      search: "",
+      searchOpen: false,
       dragging: false,
       fluidStaged: false,
       cursor: "",
@@ -212,11 +263,24 @@ export default {
     isMac() { return /Mac/i.test(navigator.userAgent); },
     finderLabel() { return /Windows/i.test(navigator.userAgent) ? "在资源管理器中显示" : "在访达中显示"; },
     workPaths() { return new Set([...unstagedFiles(), ...untrackedFiles()].map((f) => f.path)); },
-    workEmptyText() { return store.entriesLoading ? "正在加载…" : "工作区干净"; },
-    stagedEmptyText() { return store.entriesLoading ? "正在加载…" : "没有已暂存文件"; },
+    searchKey() { return this.search.trim().toLowerCase(); },
+    workEmptyText() {
+      if (store.entriesLoading) return "正在加载…";
+      if (this.searchKey && (unstagedFiles().length || untrackedFiles().length)) return "没有匹配的文件";
+      return "工作区干净";
+    },
+    stagedEmptyText() {
+      if (store.entriesLoading) return "正在加载…";
+      if (this.searchKey && stagedFiles().length) return "没有匹配的文件";
+      return "没有已暂存文件";
+    },
+    searchMatched() {
+      if (this.stageView === "none") return this.pendingRows.length;
+      return this.workRows.length + this.stagedRows.length;
+    },
     stagedRows() {
       const list = stagedFiles().map((f) => ({ ...f, staged: true, hasWork: this.workPaths.has(f.path) }));
-      return sortFiles(list, this.sort);
+      return this.filterSearch(sortFiles(list, this.sort));
     },
     excludeRules() { return parseExcludeRules(this.store.excludeRulesText); },
     excludeMatcher() { return createExcludeMatcher(this.excludeRules); },
@@ -226,9 +290,8 @@ export default {
     },
     workRows() {
       // 排除规则只过滤未暂存列表的显示，不影响 Git 状态与已暂存文件
-      if (!this.excludeRules.length) return this.allWorkRows;
-      const match = this.excludeMatcher;
-      return this.allWorkRows.filter((f) => !match(f.path));
+      const base = this.excludeRules.length ? this.allWorkRows.filter((f) => !this.excludeMatcher(f.path)) : this.allWorkRows;
+      return this.filterSearch(base);
     },
     hiddenWorkFiles() {
       if (!this.excludeRules.length) return [];
@@ -253,7 +316,7 @@ export default {
       }
       const match = this.excludeMatcher;
       const list = this.excludeRules.length ? [...map.values()].filter((f) => f.staged || !match(f.path)) : [...map.values()];
-      return sortFiles(list, this.sort);
+      return this.filterSearch(sortFiles(list, this.sort));
     },
     sortLabel() { return sortLabel(this.sort); },
     marqueeStyle() {
@@ -331,6 +394,8 @@ export default {
       this.confirmUndo = false;
       this.confirmFile = null;
       this.skipAmendCheck = false;
+      this.search = "";
+      this.searchOpen = false;
     },
     confirmFile(val) {
       if (!val) return;
@@ -347,6 +412,11 @@ export default {
     if (this._marqueeCleanup) this._marqueeCleanup();
   },
   methods: {
+    filterSearch(list) {
+      const q = this.searchKey;
+      if (!q) return list;
+      return list.filter((f) => f.path.toLowerCase().includes(q));
+    },
     pickStaged(f) { selectFile(f.path, true); },
     pickWork(f) { selectFile(f.path, false); },
     pickPending(f) { selectFile(f.path, f.staged && !f.hasWork); },
@@ -721,7 +791,7 @@ export default {
       if (e.button !== 0) return;
       const t = e.target;
       if (!t || !t.closest) return;
-      if (t.closest("input, textarea, select, button, [contenteditable], .file-menu, .row-menu, .fl-tools, .split-head, .fsec-head, .splitter, .commitbox")) return;
+      if (t.closest("input, textarea, select, button, [contenteditable], .file-menu, .row-menu, .fl-tools, .fl-head, .split-head, .fsec-head, .splitter, .commitbox")) return;
       const wrap = t.closest(".fgwrap");
       if (!wrap) return;
       const ref = ["workGroup", "stagedGroup", "pendingGroup"].find((r) => {
@@ -813,6 +883,31 @@ export default {
       };
       window.addEventListener("mousemove", move);
       window.addEventListener("mouseup", up);
+    },
+    toggleSearch() {
+      if (this.searchOpen) {
+        this.searchOpen = false;
+        this.search = "";
+        return;
+      }
+      this.searchOpen = true;
+      this.$nextTick(() => {
+        const el = this.$el.querySelector(".fl-search-input");
+        if (el) { el.focus(); el.select(); }
+      });
+    },
+    onSearchEsc() {
+      if (this.search) this.search = "";
+      else this.searchOpen = false;
+    },
+    sortByColumn(base) {
+      const next = this.sort === base || this.sort === base + "-desc" ? (this.sort === base ? base + "-desc" : base) : base;
+      this.sort = next;
+      try { localStorage.setItem("gitdesk.fileSort", next); } catch { /* ignore */ }
+    },
+    setNameRatio(r) { this.nameRatio = r; },
+    saveNameRatio() {
+      try { localStorage.setItem("gitdesk.fileNameRatio", String(this.nameRatio)); } catch { /* ignore */ }
     },
     openMenu(e, kind) {
       e.stopPropagation();

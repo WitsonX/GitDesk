@@ -24,8 +24,12 @@
         </div>
       </template>
     </div>
-    <div v-else-if="view === 'multi'" class="flist multi">
-      <div class="fl-head"><span class="hlead"></span><span class="hname">文件名</span><span class="hpath">路径</span></div>
+    <div v-else-if="view === 'multi'" class="flist multi" :style="{ '--name-grow': nameGrow, '--path-grow': '1' }">
+      <div class="fl-head">
+        <span class="hlead"></span>
+        <span class="hname hsort" :class="{ active: sortBase === 'name' }" @click="$emit('sort-by', 'name')">文件名<span v-if="sortBase === 'name'" class="hsort-arrow">{{ sortDesc ? '▼' : '▲' }}</span><span class="hresize" :class="{ active: resizing }" title="拖动调整列宽" @mousedown.prevent.stop="startColDrag" @click.stop></span></span>
+        <span class="hpath hsort" :class="{ active: sortBase === 'path' }" @click="$emit('sort-by', 'path')">路径<span v-if="sortBase === 'path'" class="hsort-arrow">{{ sortDesc ? '▼' : '▲' }}</span></span>
+      </div>
       <div class="frow" v-for="f in files" :key="f.path" :class="{ selected: cursor ? cursor === keyOf(f) : selected.includes(keyOf(f)) }" :data-fkey="keyOf(f)" @click="$emit('select', f, $event)" @contextmenu.prevent.stop="$emit('menu', f, $event)">
         <input :key="f.staged ? 'on' : 'off'" type="checkbox" :checked="f.staged" @click.stop.prevent="$emit('toggle', f)" />
         <span class="st" :class="statusClass(f)">{{ statusLabel(f) }}</span>
@@ -57,14 +61,19 @@ export default {
     emptyText: { type: String, default: "" },
     selected: { type: Array, default: () => [] },
     cursor: { type: String, default: "" },
+    sort: { type: String, default: "path" },
+    nameRatio: { type: Number, default: 0.565 },
   },
-  emits: ["select", "toggle", "toggle-all", "toggle-files", "menu", "menu-dir"],
+  emits: ["select", "toggle", "toggle-all", "toggle-files", "menu", "menu-dir", "sort-by", "col-ratio", "col-ratio-end"],
   data() {
-    return { collapsed: new Set() };
+    return { collapsed: new Set(), resizing: false };
   },
   computed: {
     headChecked() { return this.files.length > 0 && this.files.every((f) => f.staged); },
     treeRows() { return buildTreeRows(this.files, this.collapsed); },
+    nameGrow() { return (this.nameRatio / (1 - this.nameRatio)).toFixed(4); },
+    sortBase() { return this.sort.startsWith("name") ? "name" : this.sort.startsWith("path") ? "path" : ""; },
+    sortDesc() { return this.sort.endsWith("-desc"); },
   },
   methods: {
     statusLabel, statusClass, splitPath, dirOf,
@@ -77,6 +86,31 @@ export default {
       const next = new Set(this.collapsed);
       if (next.has(path)) next.delete(path); else next.add(path);
       this.collapsed = next;
+    },
+    startColDrag(e) {
+      const head = e.currentTarget.closest(".fl-head");
+      if (!head) return;
+      const hn = head.querySelector(".hname");
+      const hp = head.querySelector(".hpath");
+      if (!hn || !hp) return;
+      const nameW = hn.getBoundingClientRect().width;
+      const total = nameW + hp.getBoundingClientRect().width;
+      if (!total) return;
+      const startX = e.clientX;
+      const startRatio = nameW / total;
+      this.resizing = true;
+      const move = (ev) => {
+        const ratio = Math.max(0.15, Math.min(0.85, startRatio + (ev.clientX - startX) / total));
+        this.$emit("col-ratio", ratio);
+      };
+      const up = () => {
+        this.resizing = false;
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        this.$emit("col-ratio-end");
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
     },
     dirFiles(path) {
       const prefix = path + "/";

@@ -21,6 +21,12 @@
               <div class="txt"><label for="s2">关闭前确认未提交变更</label><div class="d">有未提交文件时弹出确认，避免误关丢失现场</div></div>
             </div>
             <div class="set-row">
+              <div class="txt">打开仓库后自动检查远端<div class="d">打开仓库后等待多久自动检查远端（Fetch）；选「不自动检查」后可随时点工具栏「检查远端」</div></div>
+              <select class="select" v-model="prefs.autoFetchDelay">
+                <option v-for="o in autoFetchOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+            </div>
+            <div class="set-row">
               <div class="txt">编辑器<div class="d">仓库与目录右键「在 … 中打开」使用的编辑器</div></div>
               <select class="select" v-model="prefs.editor"><option v-for="e in editorOptions" :key="e.id" :value="e.id">{{ e.label }}</option></select>
             </div>
@@ -78,10 +84,10 @@
 </template>
 
 <script>
-import { EDITOR_PRESETS } from "../store.js";
+import { EDITOR_PRESETS, rescheduleAutoFetch } from "../store.js";
 
 const KEY = "gitdesk.prefs";
-const DEFAULTS = { restore: true, confirmClose: true, editor: "vscode", editorCustom: "", theme: "light", monoFont: "SF Mono", defaultBranch: "main", pullStrategy: "merge" };
+const DEFAULTS = { restore: true, confirmClose: true, autoFetchDelay: 10, editor: "vscode", editorCustom: "", theme: "light", monoFont: "SF Mono", defaultBranch: "main", pullStrategy: "merge" };
 
 export default {
   name: "SettingsDialog",
@@ -92,6 +98,15 @@ export default {
     return {
       active: "g-general",
       editorOptions: EDITOR_PRESETS,
+      autoFetchOptions: [
+        { value: 0, label: "不自动检查" },
+        { value: 5, label: "5 秒" },
+        { value: 10, label: "10 秒" },
+        { value: 30, label: "30 秒" },
+        { value: 60, label: "1 分钟" },
+        { value: 180, label: "3 分钟" },
+        { value: 300, label: "5 分钟" },
+      ],
       groups: [
         { id: "g-general", label: "通用" },
         { id: "g-appearance", label: "外观" },
@@ -99,12 +114,22 @@ export default {
         { id: "g-about", label: "关于" },
       ],
       prefs: { ...DEFAULTS, ...saved },
+      lastAutoFetchDelay: null,
     };
+  },
+  created() {
+    this.lastAutoFetchDelay = this.prefs.autoFetchDelay;
   },
   watch: {
     prefs: {
       deep: true,
-      handler(v) { localStorage.setItem(KEY, JSON.stringify(v)); },
+      handler(v) {
+        localStorage.setItem(KEY, JSON.stringify(v));
+        if (v.autoFetchDelay !== this.lastAutoFetchDelay) {
+          this.lastAutoFetchDelay = v.autoFetchDelay;
+          rescheduleAutoFetch();
+        }
+      },
     },
   },
   methods: {

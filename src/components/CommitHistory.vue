@@ -13,18 +13,18 @@
           <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
         </span>
       </span>
-      <span v-if="store.historyFilter.hashes && store.historyFilter.hashes.length" class="file-filter-chip">
+      <span v-if="store.historyFilter.hashes && store.historyFilter.hashes.length" class="file-filter-chip strong" data-tip="点击清除筛选，返回完整历史" @click="setHistoryFilter({ hashes: null })">
         <span class="ffc-path">选中的 {{ store.historyFilter.hashes.length }} 个提交</span>
-        <span class="ffc-x" @click="setHistoryFilter({ hashes: null })">✕</span>
+        <span class="ffc-x">✕</span>
       </span>
-      <span v-if="store.historyFilter.file" class="file-filter-chip">
+      <span v-if="store.historyFilter.file" class="file-filter-chip strong" :data-tip="'文件：' + store.historyFilter.file + '\n点击清除筛选，返回完整历史'" @click="setHistoryFilter({ file: null })">
         <span class="ffc-path">文件：{{ store.historyFilter.file }}</span>
-        <span class="ffc-x" @click="setHistoryFilter({ file: null })">✕</span>
+        <span class="ffc-x">✕</span>
       </span>
       <span class="meta">{{ store.repo ? store.repo.branch : "" }} · {{ store.commitsHasMore ? "已加载" : "共" }} {{ store.commits.length }} 次提交</span>
     </div>
     <div class="history-body" ref="historyBody" v-if="store.repo" @scroll="onHistoryScroll">
-      <div class="graph-col" :style="{ width: svgWidth + 'px' }">
+      <div class="graph-col" v-if="!hideGraph" :style="{ width: svgWidth + 'px' }">
         <svg :width="svgWidth" :height="(graph.commits.length + 1) * rowH" :viewBox="'0 0 ' + svgWidth + ' ' + (graph.commits.length + 1) * rowH">
           <path v-if="graph.commits.length" :d="uncommittedEdge" fill="none" stroke="#9aa1ad" stroke-width="2" />
           <circle :cx="laneX(0)" :cy="rowH / 2" r="5" fill="var(--panel)" stroke="#9aa1ad" stroke-width="2" />
@@ -32,9 +32,9 @@
           <circle v-for="c in graph.commits" :key="c.hash" :cx="laneX(c.lane)" :cy="(c.row + 1) * rowH + rowH / 2" :r="isHeadCommit(c) ? 4.5 : 4" :fill="isHeadCommit(c) ? 'var(--panel)' : c.color" :stroke="isHeadCommit(c) ? c.color : 'none'" :stroke-width="isHeadCommit(c) ? 3 : 0" :opacity="c.remoteOnly ? 0.5 : 1" />
         </svg>
       </div>
-      <div class="commits">
+      <div class="commits" :class="{ 'no-graph': hideGraph }">
         <div class="crow uncommitted" :class="{ selected: !store.selectedCommit }" @click="clearCommit">
-          <span class="cmsg">未提交的更改<span class="badge chg" v-if="store.repo.changes">{{ store.repo.changes }} 个变更</span><span v-else class="badge none">无变更</span></span>
+          <span class="cmsg">未提交的更改<span class="badge chg" v-if="badgeReady && store.repo.changes">{{ store.repo.changes }} 个变更</span><span v-else-if="badgeReady" class="badge none">无变更</span></span>
         </div>
         <div class="crow" v-for="(c, i) in graph.commits" :key="c.hash" :class="{ selected: c.hash === store.selectedCommit, 'head-off': i > 0 && isHeadCommit(c), 'remote-only': c.remoteOnly }" @click="selectCommit(c.hash)" @dblclick="requestCheckout(c)" @contextmenu.prevent.stop="openCommitMenu(c, $event)">
           <span class="cmsg">
@@ -88,7 +88,7 @@
 </template>
 
 <script>
-import { store, selectCommit, clearCommit, createPatch, setHistoryFilter, loadMoreCommits } from "../store.js";
+import { store, sameRepoPath, selectCommit, clearCommit, createPatch, setHistoryFilter, loadMoreCommits } from "../store.js";
 import { layoutGraph, refBadges, relativeDate } from "../gitutil.js";
 import { copyText } from "../clipboard.js";
 import { pickFolder } from "../dialog.js";
@@ -144,6 +144,12 @@ export default {
   },
   computed: {
     graph() { return layoutGraph(this.store.commits, this.store.commitsCurLine); },
+    hideGraph() {
+      // 搜索/文件筛选得到的是不连续的提交子集，父提交关系缺失会连出杂乱的斜线
+      return !!(this.store.historyFilter.file || (this.store.historyFilter.hashes && this.store.historyFilter.hashes.length));
+    },
+    // 切换仓库时 store.repo 仍是上一个仓库，待提交数尚未算出前先不显示徽标，避免张冠李戴。
+    badgeReady() { return !(this.store.pendingRepo && !sameRepoPath(this.store.pendingRepo, this.store.repo && this.store.repo.path)); },
     localBranches() { return this.store.branches.filter((b) => b.kind === "local"); },
     scopeLabel() {
       const s = this.store.historyFilter.scope;

@@ -272,6 +272,7 @@ pub fn run() {
             git::repo_status,
             git::repo_log,
             git::search_repo,
+            git::search_all_commits,
             git::file_diff,
             git::commit_files,
             git::commit_diff,

@@ -5,7 +5,7 @@ import { splitStatus, normEntry } from "./gitutil.js";
 import { recentRepos, rememberRepo, removeRecent } from "./recent.js";
 import { loadGroups, saveGroups, newId } from "./repogroups.js";
 import { loadFolders, saveFolders } from "./repofolders.js";
-import { loadExcludeText, saveExcludeText } from "./excludeRules.js";
+import { loadExcludeText, saveExcludeText, createExcludeMatcher } from "./excludeRules.js";
 
 const groupState = loadGroups();
 
@@ -34,7 +34,7 @@ function readHistoryFilter() {
       showRemotes: v.showRemotes === undefined ? HISTORY_DEFAULTS.showRemotes : !!v.showRemotes,
       order: v.order === "topo" ? "topo" : "date",
       file: typeof v.file === "string" && v.file ? v.file : null,
-      hashes: Array.isArray(v.hashes) && v.hashes.length ? v.hashes.filter((h) => typeof h === "string").slice(0, 100) : null,
+      hashes: Array.isArray(v.hashes) && v.hashes.length ? v.hashes.filter((h) => typeof h === "string") : null,
     };
   } catch { return { ...HISTORY_DEFAULTS }; }
 }
@@ -189,7 +189,7 @@ export async function loadMoreCommits() {
 
 export async function showCommits(hashes) {
   if (!store.repo || !hashes || !hashes.length) return;
-  await setHistoryFilter({ hashes: [...new Set(hashes)].slice(0, 100), file: null });
+  await setHistoryFilter({ hashes: [...new Set(hashes)], file: null });
   clearCommit();
 }
 
@@ -256,6 +256,25 @@ export async function refreshBadges() {
     badgeBusy = false;
     if (badgeAgain) { badgeAgain = false; refreshBadges(); }
   }
+}
+
+// 与 ChangesPanel 的 pendingRows 口径一致：已暂存文件全部保留，未暂存/未跟踪文件只排除规则命中的隐藏。
+// 直接读 store.excludeRulesText，排除规则一改角标即时响应，无需重新跑 git status。
+export function badgePendingCounts(b) {
+  if (!b || !b.entries) return { visible: b ? (b.changes || 0) : 0, hidden: 0 };
+  const { staged, unstaged, untracked } = splitStatus(b.entries.map(normEntry));
+  const stagedSet = new Set(staged.map((f) => f.path));
+  const match = createExcludeMatcher(store.excludeRulesText);
+  let visible = stagedSet.size;
+  let hidden = 0;
+  const workSeen = new Set();
+  for (const f of [...unstaged, ...untracked]) {
+    if (workSeen.has(f.path)) continue;
+    workSeen.add(f.path);
+    if (stagedSet.has(f.path)) continue;
+    if (match(f.path)) hidden++; else visible++;
+  }
+  return { visible, hidden };
 }
 
 export const stagedFiles = () => splitStatus(store.entries).staged;
@@ -348,10 +367,19 @@ export async function openRepo(path) {
 }
 
 const AUTO_FETCH_MS = 10 * 60 * 1000;
-const AUTO_FETCH_DELAY = 10000;
+const AUTO_FETCH_DELAY_DEFAULT = 10;
 const AUTO_FETCH_KEY = "gitdesk.autoFetchAt";
 const autoFetching = new Set();
 let autoFetchTimer = null;
+
+function autoFetchDelayMs() {
+  try {
+    const prefs = JSON.parse(localStorage.getItem("gitdesk.prefs")) || {};
+    const sec = prefs.autoFetchDelay === undefined ? AUTO_FETCH_DELAY_DEFAULT : Number(prefs.autoFetchDelay);
+    if (!Number.isFinite(sec)) return AUTO_FETCH_DELAY_DEFAULT * 1000;
+    return sec <= 0 ? 0 : sec * 1000;
+  } catch { return AUTO_FETCH_DELAY_DEFAULT * 1000; }
+}
 
 function readFetchAt() {
   try {
@@ -379,12 +407,22 @@ function saveFetchAt() {
 
 function scheduleAutoFetch(path) {
   clearTimeout(autoFetchTimer);
+  autoFetchTimer = null;
+  const delay = autoFetchDelayMs();
+  if (!delay) return;
   const key = normPath(path);
   autoFetchTimer = setTimeout(() => {
     autoFetchTimer = null;
     if (!store.repo || normPath(store.repo.path) !== key) return;
     autoFetchRemote(path);
-  }, AUTO_FETCH_DELAY);
+  }, delay);
+}
+
+/** 设置里改了延迟后立即按新设置重排当前仓库的自动检查 */
+export function rescheduleAutoFetch() {
+  clearTimeout(autoFetchTimer);
+  autoFetchTimer = null;
+  if (store.repo) scheduleAutoFetch(store.repo.path);
 }
 
 async function autoFetchRemote(path) {
@@ -411,11 +449,34 @@ export function isRepoChecking(path) {
 }
 
 export function badgePaths() {
+  const foldedSet = new Set(store.folded);
+  const groupFolded = (gid) => {
+    const seen = new Set();
+    let cur = gid;
+    while (cur && !seen.has(cur)) {
+      if (foldedSet.has(gToken(cur))) return true;
+      seen.add(cur);
+      const g = store.groups.find((x) => x.id === cur);
+      cur = g ? (g.parentId || null) : null;
+    }
+    return false;
+  };
+  const isFoldedRepo = (path) => {
+    if (foldedSet.has(rToken(path))) return true;
+    const gid = store.membership[path] || null;
+    if (gid && groupFolded(gid)) return true;
+    const np = normPath(path);
+    return store.folders.some((f) => {
+      const ff = foldedSet.has(fToken(f.id)) || !!(f.parentId && groupFolded(f.parentId));
+      return ff && np.startsWith(normPath(f.path).replace(/\/+$/, "") + "/");
+    });
+  };
   const seen = new Set(store.repos.map((r) => r.path));
   for (const id of Object.keys(store.folderScans)) {
     for (const c of store.folderScans[id] || []) seen.add(c.path);
   }
-  return [...seen];
+  const activePath = store.repo && store.repo.path;
+  return [...seen].filter((p) => !isFoldedRepo(p) || (activePath && sameRepoPath(activePath, p)));
 }
 
 export async function addRepoPaths(paths, groupId = null) {
@@ -1175,6 +1236,7 @@ export function foldToken(token) {
   if (!token || store.folded.includes(token)) return;
   store.folded.push(token);
   persistGroups();
+  scheduleBadges();
 }
 
 export function unfoldToken(token) {
@@ -1182,6 +1244,7 @@ export function unfoldToken(token) {
   if (next.length === store.folded.length) return;
   store.folded = next;
   persistGroups();
+  scheduleBadges();
 }
 
 export function isRepoFolded(path) {
@@ -1295,6 +1358,14 @@ export function toggleFolder(id) {
   if (f.open) scanFolder(id);
 }
 
+export function setFolderOpen(id, open) {
+  const f = store.folders.find((x) => x.id === id);
+  if (!f || f.open === open) return;
+  f.open = open;
+  persistFolders();
+  if (open && !store.folderScans[id]) scanFolder(id);
+}
+
 export function moveFolder(id, parentId = null, before = null) {
   const f = store.folders.find((x) => x.id === id);
   if (!f) return;
@@ -1308,6 +1379,7 @@ export function moveFolder(id, parentId = null, before = null) {
   }
   insertToken(target, fToken(id), before);
   persistFolders();
+  scheduleBadges();
 }
 
 export function deleteFolder(id) {
@@ -1406,6 +1478,7 @@ export function moveRepo(path, groupId, before = null) {
     if (pg) pg.open = true;
   }
   insertToken(target, rToken(path), before);
+  scheduleBadges();
 }
 
 export function moveGroup(id, parentId, before = null) {
@@ -1426,6 +1499,7 @@ export function moveGroup(id, parentId, before = null) {
     if (pg) pg.open = true;
   }
   insertToken(target, gToken(id), before);
+  scheduleBadges();
 }
 
 export function forgetRepo(path) {

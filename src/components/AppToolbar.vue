@@ -58,13 +58,13 @@
         <input ref="searchInput" v-model="q" :disabled="!store.repo" placeholder="搜索提交 / 分支 / 文件"
                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
                @focus="onSearchFocus" @keydown.down.prevent="moveActive(1)" @keydown.up.prevent="moveActive(-1)"
-               @keydown.enter.prevent="runActive" @keydown.esc.stop="onEsc" />
+               @keydown.enter.prevent="onSearchEnter" @keydown.esc.stop="onEsc" />
         <span v-if="q" class="search-x" @mousedown.prevent @click="clearQ">✕</span>
       </div>
       <div v-if="searchOpen" class="search-drop" @mousedown.prevent>
         <template v-for="sec in sections" :key="sec.key">
           <template v-if="sec.items.length">
-            <div class="sd-head"><span>{{ sec.title }}</span><span v-if="sec.key === 'commit' && sec.items.length > 1" class="sd-show-all" @click="showAllCommits">全部 {{ sec.items.length }} 个放入历史列表</span></div>
+            <div class="sd-head"><span>{{ sec.title }}</span><span v-if="sec.key === 'commit' && commitTotal > 1" class="sd-show-all" :data-tip="'快捷键 ' + (isWin ? 'Ctrl+Enter' : '⌘+Enter')" @mousedown.prevent @click="showAllCommits">全部 {{ commitTotal }} 个在列表中显示<kbd class="sd-kbd">{{ isWin ? "Ctrl+Enter" : "⌘+Enter" }}</kbd></span></div>
             <div v-for="entry in sec.items" :key="sec.key + ':' + entry.key" class="sd-item"
                  :class="{ active: entry.key === activeKey }" @mouseenter="setActiveKey(entry.key)" @click="pickItem(sec.key, entry)">
               <template v-if="sec.key === 'commit'">
@@ -110,7 +110,7 @@ export default {
   inject: ["toast"],
   emits: ["open-clone", "open-settings"],
   data() {
-    return { store, q: "", searchOpen: false, searching: false, commitResults: [], fileResults: [], activeIdx: 0, isWin: IS_WINDOWS, maximized: false };
+    return { store, q: "", searchOpen: false, searching: false, commitResults: [], commitTotal: 0, fileResults: [], activeIdx: 0, isWin: IS_WINDOWS, maximized: false };
   },
   computed: {
     checking() {
@@ -165,6 +165,7 @@ export default {
       if (!this.store.repo || !val.trim()) {
         this._seq = (this._seq || 0) + 1;
         this.commitResults = [];
+        this.commitTotal = 0;
         this.fileResults = [];
         this.searching = false;
         this.searchOpen = false;
@@ -278,8 +279,16 @@ export default {
       }
     },
     onEsc() {
-      if (this.searchOpen) this.searchOpen = false;
-      else if (this.$refs.searchInput) this.$refs.searchInput.blur();
+      clearTimeout(this._deb);
+      this._seq = (this._seq || 0) + 1;
+      this.q = "";
+      this.searchOpen = false;
+      this.searching = false;
+      this.commitResults = [];
+      this.commitTotal = 0;
+      this.fileResults = [];
+      this.activeIdx = 0;
+      if (this.$refs.searchInput) this.$refs.searchInput.blur();
     },
     clearQ() {
       this.q = "";
@@ -292,6 +301,7 @@ export default {
       this.searchOpen = false;
       this.searching = false;
       this.commitResults = [];
+      this.commitTotal = 0;
       this.fileResults = [];
       this.activeIdx = 0;
     },
@@ -306,10 +316,12 @@ export default {
         const r = await invoke("search_repo", { query });
         if (seq !== this._seq) return;
         this.commitResults = (r && r.commits) || [];
+        this.commitTotal = (r && r.commitTotal) || 0;
         this.fileResults = (r && r.files) || [];
       } catch (e) {
         if (seq !== this._seq) return;
         this.commitResults = [];
+        this.commitTotal = 0;
         this.fileResults = [];
         this.toast(String(e));
       } finally {
@@ -331,14 +343,26 @@ export default {
       const e = this.flatEntries[this.activeIdx] || this.flatEntries[0];
       if (e) this.pickItem(e.sec, e.entry);
     },
+    onSearchEnter(e) {
+      if (e && (e.metaKey || e.ctrlKey)) {
+        if (this.commitTotal > 1) this.showAllCommits();
+        return;
+      }
+      this.runActive();
+    },
     blurSearch() {
       this.searchOpen = false;
       if (this.$refs.searchInput) this.$refs.searchInput.blur();
     },
     async showAllCommits() {
-      const hashes = this.commitResults.map((c) => c.hash);
-      if (!hashes.length) return;
+      const query = this.q.trim();
+      if (!query) return;
       this.blurSearch();
+      let hashes = [];
+      try {
+        hashes = await invoke("search_all_commits", { query });
+      } catch (e) { this.toast(String(e)); return; }
+      if (!hashes || !hashes.length) { this.toast("没有匹配的提交"); return; }
       await showCommits(hashes);
       this.toast("已在历史列表显示这 " + hashes.length + " 个提交（左上角可清除）");
     },

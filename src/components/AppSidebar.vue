@@ -2,6 +2,17 @@
   <div class="sidebar" :class="{ 'drop-target': dragOver, 'tree-dragging': !!dragItem }" ref="root" tabindex="-1" @pointerdown="focusSelf">
     <div class="side-title">仓库
       <span class="title-actions">
+        <span v-if="hasTreeContainers" class="add all-toggle" role="button" :aria-label="toggleContainersTip"
+              @click.stop="toggleContainers" @mouseenter="showTip($event, toggleContainersTip)" @mouseleave="tip = null">
+          <svg v-if="allContainersClosed" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 9.5l4-4 4 4" />
+            <path d="M8 14.5l4 4 4-4" />
+          </svg>
+          <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 5.5l4 4 4-4" />
+            <path d="M8 18.5l4-4 4 4" />
+          </svg>
+        </span>
         <span class="add add-drop" title="操作" @click="openAddMenu($event)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
         </span>
@@ -58,7 +69,7 @@
           </svg>
           <span v-if="row.open" class="fl-line"></span>
         </div>
-        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch, 'has-icon': store.display.icon || !!busyKind(row.r), 'folded-item': row.folded }]" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
+        <div v-else class="repo" :class="[rowClasses(row), { 'two-line': store.display.branch && showRepoMeta(row), 'has-icon': store.display.icon || !!busyKind(row.r), 'folded-item': row.folded }]" :style="{ paddingLeft: (row.depth * 16 + 16) + 'px' }"
              :data-row-key="row.key"
              @pointerdown="onRowPointerDown($event, row.child ? null : { kind: 'repo', path: row.r.path })" @click="onRowClick(switchRepo, row.r)"
              @contextmenu.prevent.stop="openMenu($event, { kind: 'repo', r: row.r, child: row.child })">
@@ -76,14 +87,14 @@
             </span>
             <svg v-else-if="store.display.icon" class="repo-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10M18 11c0 4-5 2-10 6"/></svg>
             <span class="rname" :style="colorStyle(row.colorKey || row.key)">{{ row.name }}</span>
-            <span v-if="store.display.branch" class="rbtxt">{{ branchLabel(row.r) }}</span>
-            <span class="rnum" v-if="hasNum(row.r) || store.display.repoEditor">
+            <span v-if="store.display.branch && showRepoMeta(row)" class="rbtxt">{{ branchLabel(row.r) }}</span>
+            <span class="rnum" v-if="showRepoMeta(row) && (hasNum(row.r) || store.display.repoEditor)">
               <button type="button" v-if="store.display.repoEditor" class="ed-open" aria-label="在编辑器中打开仓库" @pointerdown.stop @mousedown.stop @click.stop="openInEditor(row.r.path)" @mouseenter="showTip($event, editorTipText())" @mouseleave="tip = null">
                 <svg width="15" height="15" viewBox="122 128 780 780" fill="currentColor" aria-hidden="true"><path d="M815.5 845.836h-607c-39.701 0-72-32.299-72-72v-512c0-39.701 32.299-72 72-72h607c39.701 0 72 32.299 72 72v512c0 39.701-32.299 72-72 72z m-607-608c-13.234 0-24 10.766-24 24v512c0 13.233 10.766 24 24 24h607c13.233 0 24-10.767 24-24v-512c0-13.234-10.767-24-24-24h-607z" /><path d="M333.785 529.334l58.638 78.185c7.62 10.16 5.561 24.574-4.599 32.194-10.16 7.62-24.574 5.561-32.194-4.599l-68.986-91.982a22.973 22.973 0 0 1 0-27.595l68.986-91.982c7.62-10.16 22.034-12.219 32.194-4.599s12.219 22.034 4.599 32.194l-58.638 78.184z m297.791 78.184c-7.62 10.16-5.561 24.574 4.599 32.194 10.16 7.62 24.574 5.561 32.194-4.599l68.986-91.982a22.973 22.973 0 0 0 0-27.595l-68.986-91.982c-7.62-10.16-22.034-12.219-32.194-4.599s-12.219 22.034-4.599 32.194l58.638 78.185-58.638 78.184z m-120.128 18.788c-2.529 12.446-14.668 20.485-27.114 17.956-12.446-2.529-20.485-14.668-17.956-27.114 0.056-0.275 0.117-0.549 0.183-0.822l45.991-206.959c2.529-12.446 14.668-20.485 27.114-17.956 12.446 2.529 20.485 14.668 17.956 27.114-0.056 0.275-0.117 0.549-0.183 0.822l-45.991 206.959z" /></svg>
               </button>
               <span v-if="store.display.ahead && aheadFor(row.r)" class="cnt up" @mouseenter="showTip($event, '待推送：本地领先远端')" @mouseleave="tip = null">{{ aheadFor(row.r) }}↑</span>
               <span v-if="store.display.behind && behindFor(row.r)" class="cnt down" @mouseenter="showTip($event, '待拉取：远端领先本地（基于上次检查远端）')" @mouseleave="tip = null">{{ behindFor(row.r) }}↓</span>
-              <span v-if="store.display.changes && changesFor(row.r)" class="chg-badge" @mouseenter="showTip($event, '待提交：未提交的更改')" @mouseleave="tip = null">{{ changesFor(row.r) }}</span>
+              <span v-if="store.display.changes && changesFor(row.r)" class="chg-badge" @mouseenter="showTip($event, changesTip(row.r))" @mouseleave="tip = null">{{ changesFor(row.r) }}</span>
             </span>
           </template>
         </div>
@@ -178,7 +189,7 @@
 </template>
 
 <script>
-import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction, loadTags, loadStashes, sameRepoPath } from "../store.js";
+import { store, openRepo, openIn, openInEditor, currentEditor, openRemoteServer, addRepoPaths, addGroup, renameGroup, renameRepo, toggleGroup, setGroupOpen, deleteGroup, moveRepo, moveGroup, forgetRepo, treeTokens, setItemColor, promptRemoteLogin, toggleDisplay, scanFolder, toggleFolder, setFolderOpen, renameFolder, deleteFolder, moveFolder, pullRepos, isRepoChecking, isRepoPulling, isRepoFolded, isTokenFolded, foldToken, unfoldToken, toggleFoldBox, setFoldBoxOpen, checkoutBranch, selectCommit, revealCommit, selectStash as selectStashEntry, stashAction, loadTags, loadStashes, sameRepoPath, badgePendingCounts } from "../store.js";
 import { pickFolder, confirmDialog } from "../dialog.js";
 import { relativeDate } from "../gitutil.js";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -348,8 +359,26 @@ export default {
       if (!n) return "折叠区（0 项）：拖仓库、分组或目录到这里收起，不参与全部拉取";
       return this.store.foldOpen ? `收起折叠区（已折叠 ${n} 项）` : `展开折叠区（已折叠 ${n} 项）`;
     },
+    hasTreeContainers() {
+      return this.store.groups.length > 0 || this.store.folders.length > 0;
+    },
+    allContainersClosed() {
+      return this.hasTreeContainers && this.store.groups.every((g) => !g.open) && this.store.folders.every((f) => !f.open);
+    },
+    toggleContainersTip() {
+      return this.allContainersClosed ? "展开所有分组和目录" : "收起所有分组和目录";
+    },
   },
   methods: {
+    toggleContainers() {
+      this.setAllContainers(this.allContainersClosed);
+      if (this.tip) this.tip.text = this.toggleContainersTip;
+    },
+    setAllContainers(open) {
+      for (const g of this.store.groups) setGroupOpen(g.id, open);
+      for (const f of this.store.folders) setFolderOpen(f.id, open);
+      this.tip = null;
+    },
     toggleTags() {
       this.open.tags = !this.open.tags;
       if (this.open.tags) loadTags();
@@ -415,6 +444,7 @@ export default {
       fn(arg);
     },
     switchRepo(r) { if (!this.isActive(r)) openRepo(r.path); },
+    showRepoMeta(row) { return !row.inFoldBox || this.isActive(row.r); },
     async addRepo(group) {
       const dir = await pickFolder(group ? `选择要添加到「${group.name}」的仓库文件夹` : "选择 Git 仓库或项目文件夹");
       if (dir) await addRepoPaths([dir], group ? group.id : null);
@@ -602,8 +632,14 @@ export default {
     },
     changesFor(r) {
       const b = this.store.badges[r.path];
-      if (b) return b.changes || 0;
+      if (b) return badgePendingCounts(b).visible;
       return this.isActive(r) && this.store.repo ? (this.store.repo.changes || 0) : 0;
+    },
+    changesTip(r) {
+      const b = this.store.badges[r.path];
+      if (!b) return "待提交：未提交的更改";
+      const { visible, hidden } = badgePendingCounts(b);
+      return hidden > 0 ? `待提交：${visible} 个（另有 ${hidden} 个已被排除规则隐藏）` : "待提交：未提交的更改";
     },
     aheadFor(r) {
       const b = this.store.badges[r.path];

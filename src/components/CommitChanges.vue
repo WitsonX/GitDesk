@@ -12,8 +12,18 @@
     </div>
     <div class="filelists">
       <div class="fgroup">
-        本次提交改动 <span class="n">{{ store.commitFiles.length }}</span>
+        <template v-if="searchOpen">
+          <span class="fl-search">
+            <input class="fl-search-input" v-model="search" placeholder="搜索文件名 / 路径" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" @keydown.esc.stop="onSearchEsc" />
+            <span class="fl-search-n">{{ searchMatched }}</span>
+            <span v-if="search" class="fl-search-x" @click.stop="search = ''">✕</span>
+          </span>
+        </template>
+        <template v-else>本次提交改动 <span class="n">{{ store.commitFiles.length }}</span></template>
         <span class="fl-tools">
+          <span class="fl-btn icon" :class="{ on: searchOpen || !!search }" title="搜索文件名 / 路径" @click="toggleSearch">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          </span>
           <span class="fl-btn" @click="openMenu($event, 'sort')">{{ sortLabel }}
             <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M1 2.5h8L5 8.2z" /></svg>
           </span>
@@ -56,6 +66,7 @@
         </div>
       </div>
       <div class="empty" v-if="!store.commitFiles.length" style="padding:8px">该提交无文件改动</div>
+      <div class="empty" v-else-if="!filteredFiles.length" style="padding:8px">没有匹配的文件</div>
     </div>
 
     <div v-if="menu" class="ctx-menu file-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop>
@@ -92,6 +103,8 @@ export default {
       sort: readPref("gitdesk.fileSort", "path"),
       view: readPref("gitdesk.fileView", "single"),
       collapsed: new Set(),
+      search: "",
+      searchOpen: false,
       cursor: "",
       menu: null,
       rowMenu: null,
@@ -106,8 +119,15 @@ export default {
     finderLabel() { return /Windows/i.test(navigator.userAgent) ? "在资源管理器中显示" : "在访达中显示"; },
     longSubject() { return !!this.info && this.info.subject.length > 80; },
     sortLabel() { return sortLabel(this.sort); },
-    sortedFiles() { return sortFiles(this.store.commitFiles, this.sort); },
-    treeRows() { return buildTreeRows(this.store.commitFiles, this.collapsed); },
+    searchKey() { return this.search.trim().toLowerCase(); },
+    filteredFiles() {
+      const q = this.searchKey;
+      if (!q) return this.store.commitFiles;
+      return this.store.commitFiles.filter((f) => f.path.toLowerCase().includes(q));
+    },
+    searchMatched() { return this.filteredFiles.length; },
+    sortedFiles() { return sortFiles(this.filteredFiles, this.sort); },
+    treeRows() { return buildTreeRows(this.filteredFiles, this.collapsed); },
   },
   watch: {
     "store.selectedCommit"() {
@@ -115,6 +135,8 @@ export default {
       this.collapsed = new Set();
       this.cursor = "";
       this.rowMenu = null;
+      this.search = "";
+      this.searchOpen = false;
     },
     view() { this.cursor = ""; },
   },
@@ -132,6 +154,22 @@ export default {
       if (!this.info) return;
       const ok = await copyText(this.info.hash);
       this.toast(ok ? "已复制 " + this.info.short : "复制失败");
+    },
+    toggleSearch() {
+      if (this.searchOpen) {
+        this.searchOpen = false;
+        this.search = "";
+        return;
+      }
+      this.searchOpen = true;
+      this.$nextTick(() => {
+        const el = this.$el.querySelector(".fl-search-input");
+        if (el) { el.focus(); el.select(); }
+      });
+    },
+    onSearchEsc() {
+      if (this.search) this.search = "";
+      else this.searchOpen = false;
     },
     openMenu(e, kind) {
       e.stopPropagation();
