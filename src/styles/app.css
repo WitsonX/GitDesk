@@ -503,6 +503,8 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .init-modal { width: 460px; }
 .login-modal { width: 460px; }
 .commit-modal { width: 480px; }
+.confirm-modal { width: 400px; }
+.confirm-text { font-size: 13px; line-height: 1.6; color: var(--text); word-break: break-word; }
 .commit-menu { min-width: 204px; }
 .opt-list { display: flex; flex-direction: column; gap: 6px; }
 .opt-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }

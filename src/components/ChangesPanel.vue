@@ -95,23 +95,35 @@
       </template>
     </div>
 
-    <div class="commitbox" :class="{ confirming: confirmUndo || !!confirmFile }">
+    <div class="commitbox" :class="{ confirming: confirmUndo }">
       <textarea v-model="message" placeholder="提交信息（必填）…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
       <div v-if="confirmUndo" class="commitconfirm">
         <span>撤销上一次提交？改动会保留在暂存区。</span>
         <button class="btn" @click="confirmUndo = false">取消</button>
         <button class="btn danger" :disabled="store.busy" @click="undoLast">确认撤销</button>
       </div>
-      <div v-if="confirmFile" class="commitconfirm">
-        <span>{{ confirmFile.text }}</span>
-        <button class="btn" @click="confirmFile = null">取消</button>
-        <button class="btn danger" :disabled="store.busy" @click="runFileConfirm">{{ confirmFile.okLabel }}</button>
-      </div>
       <div class="commitrow">
         <label class="commitopt tip-left" :class="{ disabled: !store.commits.length }" data-tip="更改上一次提交（Amend）&#10;把本次更改并入上一次提交，并替换提交信息"><input type="checkbox" v-model="amend" :disabled="!store.commits.length" /> 更改上次</label>
         <button class="commit-undo tip-left" data-tip="撤销上次提交（Undo）&#10;回退到上一个提交，改动保留在暂存区&#10;已推送到远端的提交会先提示更稳妥的处理方式" :disabled="store.busy || store.commits.length < 2" @click="askUndo">撤销上次</button>
         <button class="btn primary" data-tip="提交（Commit）&#10;把暂存区的更改提交到当前分支" :disabled="store.busy" @click="commit">提交</button>
         <button class="btn primary tip-right" :data-tip="store.repo && !store.repo.has_remote ? '提交并推送（Commit &amp; Push）\n当前仓库未配置远端' : '提交并推送（Commit &amp; Push）\n先提交暂存区的更改，再把当前分支推送到远端'" :disabled="store.busy || !store.repo || !store.repo.has_remote" @click="commitAndPush">提交并推送</button>
+      </div>
+    </div>
+
+    <div v-if="confirmFile" class="overlay" @mousedown.self="closeFileConfirm" @keydown.esc="closeFileConfirm">
+      <div class="modal confirm-modal" ref="confirmModal" tabindex="-1">
+        <div class="modal-head">
+          <span class="t">{{ confirmFile.title }}</span>
+          <button class="x" title="关闭" :disabled="store.busy" @click="closeFileConfirm">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="confirm-text">{{ confirmFile.text }}</div>
+        </div>
+        <div class="modal-foot">
+          <span class="grow"></span>
+          <button type="button" class="btn" :disabled="store.busy" @click="closeFileConfirm">取消</button>
+          <button type="button" class="btn danger" :disabled="store.busy" @click="runFileConfirm">{{ store.busy ? "正在处理…" : confirmFile.okLabel }}</button>
+        </div>
       </div>
     </div>
 
@@ -317,6 +329,10 @@ export default {
       this.confirmUndo = false;
       this.confirmFile = null;
       this.skipAmendCheck = false;
+    },
+    confirmFile(val) {
+      if (!val) return;
+      this.$nextTick(() => { if (this.$refs.confirmModal) this.$refs.confirmModal.focus(); });
     },
   },
   mounted() {
@@ -529,11 +545,18 @@ export default {
       const files = g && typeof g.dirFiles === "function" ? g.dirFiles(dirPath) : [];
       const entries = files.map((file) => ({ kind: "file", file, group }));
       const untracked = files.filter((x) => x.x === "?" && x.y === "?");
+      const tracked = files.filter((x) => !(x.x === "?" && x.y === "?"));
+      const resettable = files.filter((x) => {
+        const l = statusLabel(x);
+        return l !== "?" && l !== "A";
+      });
       const abs = this.absPath(dirPath);
       const items = [];
+      items.push({ label: "打开", act: () => { this.rowMenu = null; openIn("open", abs); } });
       items.push({ label: this.finderLabel, act: () => { this.rowMenu = null; openIn("reveal", abs); } });
       items.push({ label: "复制路径到剪贴板", act: async () => { this.rowMenu = null; const ok = await copyText(abs); this.toast(ok ? "已复制路径" : "复制失败"); } });
       items.push({ label: "在终端中打开", act: () => { this.rowMenu = null; openIn("terminal", abs); } });
+      if (this.isMac) items.push({ label: "快速查看", act: () => { this.rowMenu = null; openIn("quicklook", abs); } });
       items.push({ sep: true });
       const unstaged = entries.filter((en) => !en.file.staged);
       const staged = entries.filter((en) => en.file.staged);
@@ -547,6 +570,27 @@ export default {
         items.push({
           label: staged.length > 1 ? `取消暂存 ${staged.length} 个文件` : "取消暂存",
           act: () => { this.rowMenu = null; this.applyStage(staged, false); },
+        });
+      }
+      items.push({ sep: true });
+      if (tracked.length) {
+        items.push({
+          label: tracked.length > 1 ? `停止追踪 ${tracked.length} 个文件` : "停止追踪",
+          act: () => this.stopTrackingSelected(tracked),
+        });
+      }
+      if (files.length) {
+        items.push({
+          label: files.length > 1 ? `移除 ${files.length} 个文件…` : "移除…",
+          danger: true,
+          act: () => this.askRemoveFiles(files),
+        });
+      }
+      if (resettable.length) {
+        items.push({
+          label: resettable.length > 1 ? `重置 ${resettable.length} 个文件…` : "重置…",
+          danger: true,
+          act: () => this.askResetFiles(resettable),
         });
       }
       if (untracked.length) {
@@ -620,6 +664,7 @@ export default {
       const paths = files.map((f) => f.path);
       const n = paths.length;
       this.confirmFile = {
+        title: "删除文件",
         text: n > 1 ? `从磁盘删除 ${n} 个文件？此操作不可撤销。` : `从磁盘删除「${paths[0]}」？此操作不可撤销。`,
         okLabel: "确认删除",
         run: async () => {
@@ -634,6 +679,7 @@ export default {
       const paths = files.map((f) => f.path);
       const n = paths.length;
       this.confirmFile = {
+        title: "丢弃未提交更改",
         text: n > 1 ? `丢弃 ${n} 个文件的未提交更改？将恢复到上次提交，无法撤销。` : `丢弃「${paths[0]}」的未提交更改？将恢复到上次提交，无法撤销。`,
         okLabel: "确认重置",
         run: async () => {
@@ -643,12 +689,21 @@ export default {
         },
       };
     },
+    closeFileConfirm() {
+      if (this.store.busy) return;
+      this.confirmFile = null;
+    },
     async runFileConfirm() {
       const c = this.confirmFile;
       if (!c || this.store.busy) return;
-      this.confirmFile = null;
       this.store.busy = true;
-      try { await c.run(); } catch (e) { this.toast(String(e)); } finally { this.store.busy = false; }
+      try {
+        await c.run();
+        this.confirmFile = null;
+      } catch (e) {
+        this.toast(String(e));
+        this.confirmFile = null;
+      } finally { this.store.busy = false; }
     },
     allGroups() {
       return ["workGroup", "stagedGroup", "pendingGroup"].map((r) => this.$refs[r]).filter(Boolean);
@@ -876,6 +931,7 @@ export default {
         this.tip = null;
         this.menu = null;
         this.rowMenu = null;
+        if (this.store.busy) return;
         this.confirmUndo = false;
         this.confirmFile = null;
         return;

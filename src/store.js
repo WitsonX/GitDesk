@@ -23,14 +23,14 @@ function readDisplay() {
 }
 
 const HISTORY_KEY = "gitdesk.historyFilter";
-const HISTORY_DEFAULTS = { scope: "all", showRemotes: true, order: "topo", file: null, hashes: null };
+const HISTORY_DEFAULTS = { scope: "all", showRemotes: true, order: "date", file: null, hashes: null };
 function readHistoryFilter() {
   try {
     const v = JSON.parse(localStorage.getItem(HISTORY_KEY)) || {};
     return {
       scope: typeof v.scope === "string" && v.scope ? v.scope : HISTORY_DEFAULTS.scope,
       showRemotes: v.showRemotes === undefined ? HISTORY_DEFAULTS.showRemotes : !!v.showRemotes,
-      order: v.order === "date" ? "date" : "topo",
+      order: v.order === "topo" ? "topo" : "date",
       file: typeof v.file === "string" && v.file ? v.file : null,
       hashes: Array.isArray(v.hashes) && v.hashes.length ? v.hashes.filter((h) => typeof h === "string").slice(0, 100) : null,
     };

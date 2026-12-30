@@ -142,16 +142,18 @@ export function layoutGraph(commits, curLineExists = false) {
     rowOf[c.hash] = row;
     let lane = active.findIndex((s) => s && s.hash === c.hash);
     let line;
-    if (lane === -1) {
+    // 最左泳道为当前分支(HEAD)线预留：即使 HEAD 提交此前已被其他分支（如领先的 origin/master）
+    // 的第一父指针占位，也要把它拉回预留泳道，让那条侧线在 HEAD 处拐入、灰线接上 HEAD 点
+    const reservedHead = active.length > 0 && active[0] && active[0].hash === null && active[0].line === -1;
+    if (c.curLine && reservedHead) {
       line = nextLine++;
-      if (c.curLine && active.length && active[0] && active[0].hash === null) {
-        active[0] = { hash: c.hash, line };
-        lane = 0;
-      } else {
-        lane = active.indexOf(null);
-        if (lane === -1) { lane = active.length; active.push(null); }
-        active[lane] = { hash: c.hash, line };
-      }
+      active[0] = { hash: c.hash, line };
+      lane = 0;
+    } else if (lane === -1) {
+      line = nextLine++;
+      lane = active.indexOf(null);
+      if (lane === -1) { lane = active.length; active.push(null); }
+      active[lane] = { hash: c.hash, line };
     } else {
       line = active[lane].line;
     }
