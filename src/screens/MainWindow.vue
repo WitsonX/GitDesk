@@ -1,5 +1,5 @@
 <template>
-  <div class="screen" :class="{ resizing: !!drag, row: drag && drag.kind === 'history', col: drag && drag.kind !== 'history' }">
+  <div class="screen" :class="{ resizing: !!drag, row: drag && drag.kind === 'history', col: drag && drag.kind !== 'history', 'diff-max': diffMax }">
     <AppToolbar @open-clone="$emit('open-clone')" @open-settings="$emit('open-settings')" />
     <div class="merge-bar" v-if="store.repo && store.repo.rebasing">
       <span>⚠ 变基暂停：解决冲突并暂存后，点击「继续变基」</span>
@@ -18,16 +18,16 @@
     <div class="main" :style="{ '--sidebar-w': layout.sidebar + 'px' }">
       <AppSidebar @open-clone="$emit('open-clone')" />
       <div class="splitter v" :class="{ active: drag && drag.kind === 'sidebar' }" @pointerdown.prevent="startDrag($event, 'sidebar')"></div>
-      <div class="content" ref="content">
+      <div class="content" ref="content" :class="{ 'diff-max': diffMax }">
         <template v-if="store.repo">
           <CommitHistory :style="historyStyle" />
           <div class="splitter h" :class="{ active: drag && drag.kind === 'history' }" @pointerdown.prevent="startDrag($event, 'history')"></div>
-          <div class="bottom" ref="bottom" :style="{ '--changes-w': layout.changes + 'px' }">
+          <div class="bottom" ref="bottom" :style="{ '--changes-w': (diffMax ? maxChanges : layout.changes) + 'px' }">
             <CommitChanges v-if="store.selectedCommit" />
             <StashChanges v-else-if="store.selectedStash" />
             <ChangesPanel v-else />
             <div class="splitter v" :class="{ active: drag && drag.kind === 'changes' }" @pointerdown.prevent="startDrag($event, 'changes')"></div>
-            <DiffPane />
+            <DiffPane :maximized="diffMax" @toggle-maximize="toggleDiffMax" />
           </div>
         </template>
         <div v-else class="empty-state">
@@ -61,7 +61,17 @@ const LAYOUT_KEY = "gitdesk.layout";
 const DEFAULT_LAYOUT = { sidebar: 228, history: null, changes: 340 };
 const SIDEBAR_MIN = 160, SIDEBAR_MAX = 460;
 const HISTORY_MIN = 180, BOTTOM_MIN = 240;
-const CHANGES_MIN = 220, DIFF_MIN = 280;
+const CHANGES_MIN = 160, DIFF_MIN = 280;
+const MAX_CHANGES_KEY = "gitdesk.maxChanges";
+const MAX_CHANGES_DEFAULT = 240;
+
+function readMaxChanges() {
+  try {
+    const v = Number(localStorage.getItem(MAX_CHANGES_KEY));
+    if (Number.isFinite(v) && v > 0) return Math.round(Math.max(CHANGES_MIN, v));
+  } catch { /* ignore */ }
+  return MAX_CHANGES_DEFAULT;
+}
 
 function readLayout() {
   try {
@@ -83,7 +93,7 @@ export default {
   emits: ["open-clone", "open-settings"],
   inject: ["toast"],
   data() {
-    return { store, layout: { ...DEFAULT_LAYOUT }, drag: null };
+    return { store, layout: { ...DEFAULT_LAYOUT }, drag: null, diffMax: false, maxChanges: MAX_CHANGES_DEFAULT };
   },
   computed: {
     historyStyle() {
@@ -92,11 +102,13 @@ export default {
   },
   watch: {
     "store.repo.path"(repoPath) {
+      this.diffMax = false;
       if (repoPath) this.$nextTick(() => this.clampLayout());
     },
   },
   mounted() {
     this.layout = readLayout();
+    this.maxChanges = readMaxChanges();
     this.clampLayout();
     window.addEventListener("pointermove", this.onDragMove);
     window.addEventListener("pointerup", this.onDragEnd);
@@ -127,9 +139,20 @@ export default {
       this.layout.changes = this.clamp("changes", this.layout.changes);
       if (this.layout.history != null) this.layout.history = this.clamp("history", this.layout.history);
       if (JSON.stringify(this.layout) !== before) this.saveLayout();
+      const mc = this.clamp("changes", this.maxChanges);
+      if (mc !== this.maxChanges) { this.maxChanges = mc; this.saveMaxChanges(); }
     },
+    toggleDiffMax() { this.diffMax = !this.diffMax; },
     saveLayout() {
       localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.layout));
+    },
+    saveMaxChanges() {
+      try { localStorage.setItem(MAX_CHANGES_KEY, String(this.maxChanges)); } catch { /* ignore */ }
+    },
+    setChangesWidth(v) {
+      const w = this.clamp("changes", v);
+      if (this.diffMax) this.maxChanges = w;
+      else this.layout.changes = w;
     },
     startDrag(e, kind) {
       if (e.button !== 0) return;
@@ -149,13 +172,17 @@ export default {
       const d = this.drag;
       if (!d) return;
       if (d.kind === "sidebar") this.layout.sidebar = this.clamp("sidebar", d.start + e.clientX - d.x);
-      else if (d.kind === "changes") this.layout.changes = this.clamp("changes", d.start + e.clientX - d.x);
-      else this.layout.history = this.clamp("history", d.start + e.clientY - d.y);
+      else if (d.kind === "changes") {
+        this.setChangesWidth(d.start + e.clientX - d.x);
+        if (this.diffMax) this.saveMaxChanges();
+      } else this.layout.history = this.clamp("history", d.start + e.clientY - d.y);
     },
     onDragEnd() {
       if (!this.drag) return;
+      const kind = this.drag.kind;
       this.drag = null;
-      this.saveLayout();
+      if (kind === "changes" && this.diffMax) this.saveMaxChanges();
+      else this.saveLayout();
     },
     onWindowResize() {
       this.clampLayout();

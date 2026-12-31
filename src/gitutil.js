@@ -1,3 +1,5 @@
+import hljs from "highlight.js/lib/common";
+
 export function relativeDate(raw) {
   const ts = Number(raw);
   if (!Number.isFinite(ts) || ts <= 0) return raw || "";
@@ -81,15 +83,217 @@ export function parseDiff(text) {
       continue;
     }
     if (raw.startsWith("+")) {
-      lines.push({ type: "add", ln: newLine++, code: raw });
+      lines.push({ type: "add", ln: newLine, oldLn: null, newLn: newLine, code: raw });
+      newLine++;
     } else if (raw.startsWith("-")) {
-      lines.push({ type: "del", ln: oldLine++, code: raw });
+      lines.push({ type: "del", ln: oldLine, oldLn: oldLine, newLn: null, code: raw });
+      oldLine++;
     } else if (raw.startsWith("\\")) {
       continue;
     } else {
-      lines.push({ type: "ctx", ln: newLine, code: raw });
+      lines.push({ type: "ctx", ln: newLine, oldLn: oldLine, newLn: newLine, code: raw });
       oldLine++; newLine++;
     }
+  }
+  return lines;
+}
+
+const EXT_LANG = {
+  js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript",
+  ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+  json: "json", jsonc: "json", json5: "json",
+  html: "xml", htm: "xml", xml: "xml", svg: "xml", xhtml: "xml",
+  vue: "vue", svelte: "svelte",
+  css: "css", scss: "scss", less: "less",
+  md: "markdown", markdown: "markdown",
+  py: "python", rs: "rust", go: "go", java: "java", kt: "kotlin", kts: "kotlin",
+  c: "c", h: "c", cpp: "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", hh: "cpp",
+  cs: "csharp", php: "php", rb: "ruby", swift: "swift", lua: "lua",
+  sh: "bash", bash: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", sql: "sql",
+  toml: "ini", ini: "ini", conf: "ini",
+};
+
+function langForPath(path) {
+  if (!path) return null;
+  const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  if (base === "dockerfile") return hljs.getLanguage("dockerfile") ? "dockerfile" : null;
+  if (base === "makefile" || base === "gnumakefile") return "makefile";
+  const dot = base.lastIndexOf(".");
+  if (dot < 0) return null;
+  const lang = EXT_LANG[base.slice(dot + 1)];
+  if (!lang || lang === "vue" || lang === "svelte") return lang || null;
+  return hljs.getLanguage(lang) ? lang : null;
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function hlLine(content, lang) {
+  if (!content || !lang || content.length > 4000) return escapeHtml(content);
+  if (!hljs.getLanguage(lang)) return escapeHtml(content);
+  try {
+    return hljs.highlight(content, { language: lang, ignoreIllegals: true }).value;
+  } catch {
+    return escapeHtml(content);
+  }
+}
+
+function isHighSurrogate(c) { return c >= 0xd800 && c <= 0xdbff; }
+function isLowSurrogate(c) { return c >= 0xdc00 && c <= 0xdfff; }
+
+// 返回 [旧文本变化区间, 新文本变化区间]（相对传入内容的下标，半开区间）
+function charDiffRanges(a, b) {
+  if (a === b) return [[], []];
+  const minLen = Math.min(a.length, b.length);
+  let p = 0;
+  while (p < minLen && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  if (p > 0 && p < a.length && isLowSurrogate(a.charCodeAt(p)) && isHighSurrogate(a.charCodeAt(p - 1))) p--;
+  let s = 0;
+  while (s < minLen - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
+  if (s > 0) {
+    const la = a.length - s, lb = b.length - s;
+    if (s < minLen && la > 0 && isLowSurrogate(a.charCodeAt(la)) && isHighSurrogate(a.charCodeAt(la - 1))) s--;
+  }
+  const aEnd = a.length - s, bEnd = b.length - s;
+  const aMid = a.slice(p, aEnd), bMid = b.slice(p, bEnd);
+  if (!aMid && !bMid) return [[], []];
+  if (!aMid) return [[], [[p, bEnd]]];
+  if (!bMid) return [[[p, aEnd]], []];
+  const n = aMid.length, m = bMid.length;
+  if (n * m > 120000) return [[[p, aEnd]], [[p, bEnd]]];
+  const w = m + 1;
+  const dp = new Int32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * w + j] = aMid.charCodeAt(i) === bMid.charCodeAt(j)
+        ? dp[(i + 1) * w + j + 1] + 1
+        : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    }
+  }
+  const ma = [], mb = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (aMid.charCodeAt(i) === bMid.charCodeAt(j)) { ma.push(i); mb.push(j); i++; j++; }
+    else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+    else j++;
+  }
+  const gaps = (len, matches) => {
+    const rs = [];
+    let prev = 0;
+    for (const k of matches) {
+      if (k > prev) rs.push([p + prev, p + k]);
+      prev = k + 1;
+    }
+    if (prev < len) rs.push([p + prev, p + len]);
+    return rs;
+  };
+  return [gaps(n, ma), gaps(m, mb)];
+}
+
+function wrapRange(root, start, end) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let pos = 0;
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    nodes.push({ n, s: pos, e: pos + n.data.length });
+    pos += n.data.length;
+  }
+  for (const { n, s } of nodes) {
+    const ls = Math.max(0, start - s), le = Math.min(n.data.length, end - s);
+    if (le <= ls) continue;
+    const frag = document.createDocumentFragment();
+    if (ls > 0) frag.appendChild(document.createTextNode(n.data.slice(0, ls)));
+    const span = document.createElement("span");
+    span.className = "hl";
+    span.textContent = n.data.slice(ls, le);
+    frag.appendChild(span);
+    if (le < n.data.length) frag.appendChild(document.createTextNode(n.data.slice(le)));
+    n.parentNode.replaceChild(frag, n);
+  }
+}
+
+function applyRanges(html, ranges) {
+  if (!ranges || !ranges.length) return html;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  for (const [s, e] of ranges) wrapRange(tpl.content, s, e);
+  const div = document.createElement("div");
+  div.appendChild(tpl.content);
+  return div.innerHTML;
+}
+
+const JS_LINE_RE = /^(import|export|const|let|var|function|async|await|class|return|if|for|while|switch|try|catch|throw|new|this|super|static|get|set)\b|^[}\])]|^\/\/|^\/\*|=>/;
+const CSS_LINE_RE = /^[\w.#\-[\]>:\s,*]+\{\s*$|^[\w-]+\s*:\s*[^;]+;?\s*$/;
+
+function sfcLineLang(state, content) {
+  const t = content.trim();
+  let m = /^<script\b([^>]*)>/i.exec(t);
+  if (m) {
+    const lm = /\blang\s*=\s*["']?([\w-]+)/i.exec(m[1]);
+    const l = lm ? lm[1].toLowerCase() : "";
+    state.block = "script";
+    state.lang = l === "ts" || l === "tsx" ? "typescript" : l === "jsx" ? "javascript" : l ? l : "javascript";
+    if (!hljs.getLanguage(state.lang)) state.lang = "javascript";
+    return "xml";
+  }
+  if (/^<\/script\s*>/i.test(t)) { state.block = "xml"; state.lang = "xml"; return "xml"; }
+  m = /^<style\b([^>]*)>/i.exec(t);
+  if (m) {
+    const lm = /\blang\s*=\s*["']?([\w-]+)/i.exec(m[1]);
+    const l = lm ? lm[1].toLowerCase() : "";
+    state.block = "style";
+    state.lang = l === "scss" || l === "less" || l === "css" ? l : "css";
+    return "xml";
+  }
+  if (/^<\/style\s*>/i.test(t)) { state.block = "xml"; state.lang = "xml"; return "xml"; }
+  if (/^<template\b/i.test(t) || /^<\/template\s*>/i.test(t)) { state.block = "xml"; state.lang = "xml"; return "xml"; }
+  if (state.block === "unknown") {
+    if (JS_LINE_RE.test(t)) { state.block = "script"; state.lang = "javascript"; }
+    else if (CSS_LINE_RE.test(t)) { state.block = "style"; state.lang = "css"; }
+    else state.lang = "xml";
+  }
+  return state.lang;
+}
+
+export function renderDiff(text, path) {
+  const lines = parseDiff(text);
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].type !== "add" && lines[i].type !== "del") { i++; continue; }
+    let j = i;
+    while (j < lines.length && (lines[j].type === "add" || lines[j].type === "del")) j++;
+    const dels = [], adds = [];
+    for (let k = i; k < j; k++) (lines[k].type === "del" ? dels : adds).push(lines[k]);
+    const n = Math.min(dels.length, adds.length);
+    for (let k = 0; k < n; k++) {
+      const [ra, rb] = charDiffRanges(dels[k].code.slice(1), adds[k].code.slice(1));
+      if (ra.length) dels[k].ranges = ra.map(([s, e]) => [s + 1, e + 1]);
+      if (rb.length) adds[k].ranges = rb.map(([s, e]) => [s + 1, e + 1]);
+    }
+    i = j;
+  }
+  const kind = langForPath(path);
+  const sfc = kind === "vue" || kind === "svelte";
+  const oldState = { block: "unknown", lang: "xml" };
+  const newState = { block: "unknown", lang: "xml" };
+  for (const l of lines) {
+    if (l.type === "hunk") { l.html = escapeHtml(l.code); continue; }
+    const prefix = l.code.slice(0, 1);
+    const content = l.code.slice(1);
+    let lang;
+    if (sfc) {
+      if (l.type === "del") lang = sfcLineLang(oldState, content);
+      else if (l.type === "add") lang = sfcLineLang(newState, content);
+      else { sfcLineLang(oldState, content); lang = sfcLineLang(newState, content); }
+    } else {
+      lang = kind;
+    }
+    const lit = hlLine(content, lang);
+    const html = escapeHtml(prefix) + lit;
+    l.html = l.ranges && l.ranges.length ? applyRanges(html, l.ranges) : html;
+    const cr = l.ranges ? l.ranges.map(([s, e]) => [s - 1, e - 1]) : null;
+    l.sideHtml = cr && cr.length ? applyRanges(lit, cr) : lit;
   }
   return lines;
 }

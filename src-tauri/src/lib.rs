@@ -285,6 +285,7 @@ pub fn run() {
             git::discard_hunk,
             git::rollback_commit_file,
             git::rollback_commit_hunk,
+            git::compare_file,
             git::ignore_paths,
             git::stop_tracking,
             git::remove_paths,

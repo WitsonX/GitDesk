@@ -678,12 +678,21 @@ export async function refreshIfChanged() {
   finally { externalCheckRunning = false; }
 }
 
+export function diffContextLines() {
+  try {
+    const raw = localStorage.getItem("gitdesk.diffContext");
+    if (raw === "all") return 1000000;
+    const n = parseInt(raw, 10);
+    return [1, 3, 6, 12, 25, 50, 100].includes(n) ? n : 3;
+  } catch { return 3; }
+}
+
 export async function selectFile(path, staged) {
   clearStash();
   store.selectedPath = path;
   store.selectedStaged = staged;
   try {
-    store.diff = await invoke("file_diff", { path, staged });
+    store.diff = await invoke("file_diff", { path, staged, context: diffContextLines() });
   } catch (e) { fail(e); store.diff = ""; }
 }
 
@@ -743,7 +752,7 @@ export async function selectCommit(hash) {
 export async function selectCommitFile(path) {
   store.commitPath = path;
   try {
-    store.commitDiff = await invoke("commit_diff", { hash: store.selectedCommit, path });
+    store.commitDiff = await invoke("commit_diff", { hash: store.selectedCommit, path, context: diffContextLines() });
   } catch (e) { fail(e); store.commitDiff = ""; }
 }
 
@@ -764,7 +773,7 @@ export async function selectStashFile(path) {
   if (!store.selectedStash) return;
   store.stashPath = path;
   try {
-    store.stashDiff = await invoke("stash_diff", { reflog: store.selectedStash, path });
+    store.stashDiff = await invoke("stash_diff", { reflog: store.selectedStash, path, context: diffContextLines() });
   } catch (e) { fail(e); store.stashDiff = ""; }
 }
 
@@ -816,17 +825,17 @@ export async function discardFile(path, staged) {
 }
 
 export async function stageHunk(path, header) {
-  await invoke("stage_hunk", { path, header });
+  await invoke("stage_hunk", { path, header, context: diffContextLines() });
   await refreshAll();
 }
 
 export async function unstageHunk(path, header) {
-  await invoke("unstage_hunk", { path, header });
+  await invoke("unstage_hunk", { path, header, context: diffContextLines() });
   await refreshAll();
 }
 
 export async function discardHunk(path, header, staged) {
-  await invoke("discard_hunk", { path, header, staged });
+  await invoke("discard_hunk", { path, header, staged, context: diffContextLines() });
   await refreshAll();
 }
 
@@ -836,8 +845,21 @@ export async function rollbackCommitFile(hash, path) {
 }
 
 export async function rollbackCommitHunk(hash, path, header) {
-  await invoke("rollback_commit_hunk", { hash, path, header });
+  await invoke("rollback_commit_hunk", { hash, path, header, context: diffContextLines() });
   await refreshAll();
+}
+
+export async function compareFile(target, opts) {
+  try {
+    await invoke("compare_file", {
+      target,
+      mode: opts.mode || "work",
+      hash: opts.hash || null,
+      reflog: opts.reflog || null,
+      path: opts.path,
+      staged: !!opts.staged,
+    });
+  } catch (e) { fail(e); }
 }
 
 export async function copyText(text) {
